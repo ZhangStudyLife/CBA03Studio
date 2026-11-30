@@ -2,7 +2,7 @@ param(
     [string]$QtBin = 'C:\msys64\mingw64\bin',
     [string]$DmRoot = 'E:\dm-tools\DM_DeviceSDK',
     [string]$Dist,
-    [switch]$GsUsb,
+    [switch]$GsUsb = $true,
     [switch]$Strict
 )
 $ErrorActionPreference='Stop'
