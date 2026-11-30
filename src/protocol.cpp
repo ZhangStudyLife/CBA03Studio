@@ -1,0 +1,266 @@
+#include "protocol.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+void Protocol::send(int pri, int type, QByteArray data, int sequence, int dest) {
+    quint32 id = (quint32(pri) << 26) | (quint32(type) << 18) | (quint32(dest < 0 ? node : dest) << 10) |
+                 (254u << 2) | (sequence & 3);
+    bus.send({id, data, true, fd});
+}
+Frame Protocol::receive(int type, int sequence, int timeout) {
+    return bus.wait(
+        [=, this](const Frame &f) {
+            return f.ext && int((f.id >> 18) & 255) == type && int((f.id >> 2) & 255) == node &&
+                   ((f.id >> 10) & 255) == 254 && (sequence < 0 || int(f.id & 3) == sequence);
+        },
+        timeout);
+}
+Frame Protocol::query(int type, QByteArray payload) {
+    for (int attempt = 0;; ++attempt) {
+        seq = (seq + 1) & 3;
+        send(5, type, payload.leftJustified(8, 0), seq);
+        try {
+            return receive(type, seq);
+        } catch (const CanTimeout &) {
+            if (attempt == 2)
+                throw;
+        }
+    }
+}
+quint16 descriptorCrc(QByteArrayView b) {
+    quint16 crc = 0x1337;
+    for (auto x : b) {
+        crc ^= quint16(quint8(x)) << 8;
+        for (int i = 0; i < 8; i++)
+            crc = (crc & 0x8000) ? (crc << 1) ^ 0x3d65 : crc << 1;
+    }
+    return crc;
+}
+void Protocol::describe() {
+    QByteArray json;
+    int total = 0, misses = 0;
+    quint16 crc = 0;
+    auto request = [&] {
+        QByteArray b(4, 0);
+        qToLittleEndian(quint32(json.size()), b.data());
+        bus.flush();
+        send(4, 0x24, b);
+        auto meta = receive(0x25, -1, 2500).data;
+        require(meta.size() >= 8 && meta.startsWith(QByteArray(2, 0)), "描述符元数据无效");
+        int n = int(qFromLittleEndian<quint32>(meta.data() + 2));
+        quint16 c = qFromLittleEndian<quint16>(meta.data() + 6);
+        require(n > 16 && n <= 65536 && (!total || (n == total && c == crc)), "端点表长度或版本发生变化");
+        total = n;
+        crc = c;
+    };
+    request();
+    while (json.size() < total) {
+        auto b = receive(0x25, -1, 2500).data;
+        require(b.size() > 2, "描述符分片过短");
+        int offset = qFromLittleEndian<quint16>(b.data());
+        if (offset < json.size())
+            continue;
+        if (offset > json.size()) {
+            require(++misses <= 4, "描述符传输丢帧，请重新连接");
+            request();
+            continue;
+        }
+        json += b.mid(2, total - json.size());
+    }
+    require(descriptorCrc(json) == crc, "端点表 CRC 校验失败");
+    auto list = QJsonDocument::fromJson(json).array();
+    QMap<QString, QJsonObject> found;
+    for (auto v : list) {
+        auto o = v.toObject();
+        if (o.contains("id"))
+            found.insert(o["name"].toString(), o);
+    }
+    require(found.contains("config.can_id"), "设备未提供 robot_mc 端点表");
+    endpoints = found;
+}
+QJsonObject Protocol::ep(const QString &name) const {
+    require(endpoints.contains(name), "当前固件无端点 " + name);
+    return endpoints.value(name);
+}
+static int width(const QString &t) {
+    if (t == "bool" || t.endsWith("8"))
+        return 1;
+    if (t.endsWith("16"))
+        return 2;
+    if (t == "float" || t.endsWith("32"))
+        return 4;
+    if (t == "double" || t.endsWith("64"))
+        return 8;
+    throw std::runtime_error("不支持该端点类型");
+}
+QByteArray encodeValue(QString t, QString v) {
+    int n = width(t);
+    v = v.trimmed();
+    quint64 bits = 0;
+    bool ok = false;
+    if (t == "float" || t == "double") {
+        double x = v.toDouble(&ok);
+        require(ok && std::isfinite(x), "请输入有限数值");
+        if (t == "float") {
+            require(std::isfinite(float(x)), "数值超出 float 范围");
+            bits = std::bit_cast<quint32>(float(x));
+        } else
+            bits = std::bit_cast<quint64>(x);
+    } else if (t == "bool") {
+        require(QStringList{"true", "false", "1", "0"}.contains(v), "布尔值应为 true/false 或 1/0");
+        bits = v == "true" || v == "1";
+    } else if (t.startsWith("uint")) {
+        bits = v.toULongLong(&ok, 0);
+        require(ok && !v.startsWith('-') && (n == 8 || bits < (1ULL << (n * 8))), "无符号整数越界");
+    } else {
+        qint64 val = v.toLongLong(&ok, 0);
+        require(ok && (n == 8 || (val >= -(1LL << (n * 8 - 1)) && val < (1LL << (n * 8 - 1)))),
+                "有符号整数越界");
+        bits = quint64(val);
+    }
+    QByteArray b(8, 0);
+    qToLittleEndian(bits, b.data());
+    return b.left(n);
+}
+QString decodeValue(QString t, QByteArrayView b) {
+    int n = width(t);
+    require(b.size() == n, "参数应答长度错误");
+    QByteArray padded = b.toByteArray().leftJustified(8, 0);
+    quint64 v = qFromLittleEndian<quint64>(padded.data());
+    if (t == "float")
+        return QString::number(std::bit_cast<float>(quint32(v)), 'g', 9);
+    if (t == "double")
+        return QString::number(std::bit_cast<double>(v), 'g', 17);
+    if (t == "bool")
+        return v ? "true" : "false";
+    if (t.startsWith("uint"))
+        return QString::number(v);
+    if (n < 8 && (v & (1ULL << (8 * n - 1))))
+        v |= (~0ULL) << (8 * n);
+    return QString::number(qint64(v));
+}
+QString Protocol::read(const QString &name) {
+    auto o = ep(name);
+    auto t = o["type"].toString();
+    require(t != "function" && t != "void" && o["access"].toString().contains('r'), "此端点不可读取");
+    QByteArray value;
+    int size = width(t);
+    int id = o["id"].toInt();
+    while (value.size() < size) {
+        int want = qMin(fd ? 8 : 4, int(size - value.size()));
+        QByteArray b;
+        for (int attempt = 0;; ++attempt) {
+            seq = 1 + (seq % 3);
+            send(4, 0x20, QByteArray(1, 0) + be16(id) + char(want) + be32(value.size()), seq);
+            try {
+                b = receive(0x20, seq).data;
+                break;
+            } catch (const CanTimeout &) {
+                if (attempt == 2)
+                    throw std::runtime_error(("读取超时：" + name).toStdString());
+            }
+        }
+        require(b.size() >= 4 + want && quint8(b[3]) == want && b.mid(1, 2) == be16(id), "读取失败：" + name);
+        value += b.mid(4, want);
+    }
+    return decodeValue(t, value);
+}
+QString Protocol::write(const QString &name, const QString &value) {
+    auto o = ep(name);
+    auto type = o["type"].toString();
+    require(type != "function" && type != "void" && o["access"].toString().contains('w'), "端点不可写入");
+    auto data = encodeValue(type, value);
+    auto id = be16(o["id"].toInt());
+    const int newNode = name == "config.can_id" ? int(qFromLittleEndian<qint32>(data.constData())) : node;
+    require(newNode >= 1 && newNode <= 127, "节点号须为 1 至 127");
+    auto header = id + char(data.size());
+    if (!fd && data.size() > 4) {
+        send(4, 0x21, QByteArray(1, char(0x80)) + header + data.left(4));
+        data.remove(0, 4);
+    }
+    send(4, 0x21, QByteArray(1, 0) + header + data);
+    auto ackFrame = bus.wait(
+        [&](const Frame &f) {
+            int src = (f.id >> 2) & 255;
+            return f.ext && ((f.id >> 18) & 255) == 0x21 && ((f.id >> 10) & 255) == 254 &&
+                   (src == node || src == newNode) && f.data.mid(1, 2) == id;
+        },
+        700);
+    node = (ackFrame.id >> 2) & 255;
+    auto ack = ackFrame.data;
+    require(ack.size() >= 4 && ack.mid(1, 2) == id, "写入应答不匹配");
+    if (!o["access"].toString().contains('r'))
+        return "已发送，端点只写";
+    auto actual = read(name);
+    require(encodeValue(type, actual) == encodeValue(type, value), "写后读回不一致，设备实际值 " + actual);
+    return actual;
+}
+void Protocol::action(const QString &name) {
+    auto o = ep(name);
+    require(o["type"] == "function" || o["type"] == "void", "所选端点不是动作");
+    seq = 1 + (seq % 3);
+    auto id = be16(o["id"].toInt());
+    send(4, 0x20, QByteArray(1, 0) + id + QByteArray(5, 0), seq);
+    // Reboot and bootloader transitions can remove the responding node immediately.
+    if (name.contains("reboot") || name.contains("bootloader") || name.contains("dfu") ||
+        name.contains("reset_config"))
+        return;
+    auto ack = receive(0x20, seq).data;
+    require(ack.size() >= 4 && ack.mid(1, 2) == id, "动作应答不匹配");
+}
+void Protocol::loadLimits() {
+    for (auto key : {"gr", "i_max", "v_max", "p_max", "kp_max", "kd_max", "kt", "can_timeout"}) {
+        limits[key] = read("config." + QString(key)).toDouble();
+    }
+    gear = limits["gr"];
+    require(gear > 0, "减速比无效");
+    limits["tau"] = endpoints.contains("config.mit_tau_max") ? read("config.mit_tau_max").toDouble() : 0;
+    if (limits["tau"] <= 0)
+        limits["tau"] = limits["i_max"] * gear * limits["kt"];
+}
+QByteArray Protocol::control(int mode, const QJsonObject &v) {
+    double p = v["p"].toDouble(), velocity = v["v"].toDouble(), kp = v["kp"].toDouble(),
+           kd = v["kd"].toDouble();
+    double torque = v["tau"].toDouble(), current = v["i"].toDouble(), rpm = v["rpm"].toDouble();
+    require(gear > 0, "实机减速比无效");
+    if (mode == 1 || mode == 2)
+        require(current >= 0 && current <= limits["i_max"], "限流超出实机范围");
+    if (mode == 1) {
+        require(rpm > 0 && rpm <= 32767, "位置控制需要正的 RPM 限速");
+        if (fd)
+            return floating(p) + floating(rpm) + floating(current);
+        require(current <= 3276.7 && qRound(rpm) > 0, "经典 CAN 限幅无法表示");
+        return floating(p) + be16(qRound(rpm)) + be16(qRound(current * 10));
+    }
+    if (mode == 2)
+        return floating(velocity) + floating(current);
+    if (mode == 3) {
+        require(std::abs(torque) <= limits["tau"], "目标力矩超出实机量程");
+        return floating(torque / gear);
+    }
+    if (mode == 4) {
+        require(std::abs(v["amps"].toDouble()) <= limits["i_max"], "目标电流超出实机限幅");
+        return floating(v["amps"].toDouble());
+    }
+    require(mode == 0, "未知模式");
+    auto quant = [](double x, double lo, double hi, int bits) {
+        require(hi > lo && x >= lo && x <= hi, "MIT 目标超出当前固件量程");
+        return quint64(qRound64((x - lo) / (hi - lo) * ((1u << bits) - 1)));
+    };
+    double pm = limits["p_max"];
+    if (pm <= 0) {
+        if (firmware > 0 && firmware <= 0x010006)
+            pm = 1;
+        else {
+            pm = v["mitRange"].toDouble();
+            require(pm == 1 || pm == 12.5, "请按本机固件构建选择 MIT 无软限位量程");
+        }
+    }
+    double vm = limits["v_max"] > 0 ? limits["v_max"] : 1.0;
+    quint64 pack = quant(p, -pm, pm, 16) << 48 | quant(velocity, -vm, vm, 12) << 36 |
+                   quant(kp, 0, limits["kp_max"], 12) << 24 | quant(kd, 0, limits["kd_max"], 12) << 12 |
+                   quant(torque, -limits["tau"], limits["tau"], 12);
+    QByteArray bytes(8, 0);
+    qToBigEndian(pack, bytes.data());
+    return bytes;
+}

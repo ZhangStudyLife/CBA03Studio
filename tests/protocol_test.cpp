@@ -1,0 +1,151 @@
+#include "protocol.h"
+#include <deque>
+#include <iostream>
+
+class SimulatedBus final : public Channel {
+  public:
+    std::function<void(const Frame &)> onSend;
+    std::deque<Frame> replies;
+    void send(Frame f) override { onSend(f); }
+    Frame wait(const std::function<bool(const Frame &)> &match, int) override {
+        while (!replies.empty()) {
+            auto f = replies.front();
+            replies.pop_front();
+            if (match(f))
+                return f;
+        }
+        throw CanTimeout();
+    }
+    void speed(int, int) override {}
+    void flush() override { replies.clear(); }
+};
+
+void controlTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.gear = 9;
+    protocol.firmware = 0x010005;
+    protocol.limits = {{"p_max", 0},  {"v_max", 20}, {"kp_max", 100},
+                       {"kd_max", 5}, {"i_max", 10}, {"tau", 9}};
+    QJsonObject target = {{"p", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}, {"rpm", 20}, {"i", 2}};
+    require(protocol.control(0, target).toHex() == "ffff800000000800", "1.0.5 MIT 位置量程错误");
+    protocol.firmware = 0x010007;
+    target["p"] = 12.5;
+    target["mitRange"] = 12.5;
+    require(protocol.control(0, target).toHex() == "ffff800000000800", "新版 MIT 位置量程错误");
+    target["p"] = 90;
+    require(protocol.control(1, target).toHex() == "42b4000000140014", "Classic CSP 大端编码错误");
+    protocol.fd = true;
+    require(protocol.control(1, target).toHex() == "42b4000041a0000040000000", "FD CSP 编码错误");
+    target["v"] = -60;
+    require(protocol.control(2, target) == floating(-60) + floating(2), "速度编码错误");
+    target["tau"] = 9;
+    require(protocol.control(3, target) == floating(1), "输出轴力矩换算错误");
+    target["amps"] = -2;
+    require(protocol.control(4, target) == floating(-2), "电流编码错误");
+}
+
+void endpointTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    const QByteArray value = QByteArray::fromHex("1032547698badcfe");
+    const QString name = "system.serial_number";
+    protocol.endpoints[name] = {{"id", 65}, {"type", "uint64"}, {"access", "r"}};
+    int sends = 0;
+    bus.onSend = [&](const Frame &f) {
+        int offset = int(u32(QByteArrayView(f.data).sliced(4)));
+        require(f.ext && int((f.id >> 18) & 255) == 0x20 && f.data.mid(1, 3).toHex() == "004104",
+                "读取请求错误");
+        if (++sends == 1)
+            return;
+        auto id = (4u << 26) | (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + value.mid(offset, 4)});
+    };
+    require(protocol.read(name) == "18364758544493064720" && sends == 3,
+            "经典 CAN 64 位分段与读超时重试错误");
+    require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
+}
+
+void flashTest(bool corrupt) {
+    SimulatedBus bus;
+    const QByteArray image(385, 'x');
+    QByteArray stored;
+    int offset = 0, left = 0;
+    bool go = false;
+    bus.onSend = [&](const Frame &f) {
+        require(!f.ext && !f.fd, "引导协议必须使用标准帧");
+        auto ack = [&] {
+            bus.replies.push_back({f.id, QByteArray(1, char(0x79)).leftJustified(8, 0), false});
+        };
+        switch (f.id) {
+        case 0x128:
+            require(f.data.toHex() == "7f", "同步错误");
+            ack();
+            break;
+        case 0x44:
+            if (f.data.size() == 2) {
+                require(f.data == be16(1), "擦除页数错误");
+                ack();
+                ack();
+            } else {
+                require(f.data == be16(4).leftJustified(8, 0), "必须只擦除目标页");
+                ack();
+            }
+            break;
+        case 0x31:
+            if (!left) {
+                offset = int(u32(f.data) - 0x08008000);
+                left = quint8(f.data.at(4)) + 1;
+                require(offset == stored.size(), "写地址错误");
+                ack();
+            } else {
+                auto part = f.data.left(left);
+                stored += part;
+                left -= part.size();
+                if (!left)
+                    ack();
+            }
+            break;
+        case 0x11: {
+            offset = int(u32(f.data) - 0x08008000);
+            int size = quint8(f.data.at(4)) + 1;
+            ack();
+            auto bytes = stored.mid(offset, size);
+            if (corrupt)
+                bytes[0] = '!';
+            for (int i = 0; i < size; i += 8)
+                bus.replies.push_back({f.id, bytes.mid(i, 8), false});
+            ack();
+            break;
+        }
+        case 0x21:
+            require(f.data == be32(0x08008000), "启动地址错误");
+            go = true;
+            ack();
+            ack();
+            break;
+        default:
+            throw std::runtime_error("未知引导命令");
+        }
+    };
+    bool rejected = false;
+    try {
+        upgrade(bus, image, [](QString) {});
+    } catch (const std::exception &) {
+        if (!corrupt)
+            throw;
+        rejected = true;
+    }
+    require(stored == image && go == !corrupt && rejected == corrupt, "升级读回或启动顺序错误");
+}
+int main() {
+    try {
+        controlTest();
+        endpointTest();
+        flashTest(false);
+        flashTest(true);
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

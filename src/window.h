@@ -1,0 +1,63 @@
+#pragma once
+#include "plot.h"
+#include <QtWidgets>
+class Window : public QMainWindow {
+  public:
+    Window();
+
+  protected:
+    void closeEvent(QCloseEvent *) override;
+
+  private:
+    QProcess worker;
+    QTimer pulse, uiClock;
+    QElapsedTimer timer;
+    QByteArray incoming;
+    bool fatalReported = false, unknownMitRange = false, legacy = false;
+    QComboBox *protocolBox, *legacyOp;
+    QDoubleSpinBox *legacyA, *legacyB;
+    QLineEdit *legacyHex;
+    QPushButton *legacySend;
+    QLabel *legacyALabel, *legacyBLabel;
+    QCheckBox *group;
+    QWidget *legacyPage();
+    QComboBox *mitRange, *speedBox, *modeBox, *signalBox[2];
+    QSpinBox *node;
+    QPushButton *scan, *link, *start, *apply, *stop, *estop;
+    QLabel *status, *version, *state, *notice, *limitsText;
+    QMap<QString, QLabel *> cards;
+    QMap<QString, QDoubleSpinBox *> fields;
+    QMap<QString, QLabel *> labels;
+    Plot *plots[2];
+    QTableWidget *table;
+    QLineEdit *filter, *edit;
+    QPlainTextEdit *raw, *events;
+    QCheckBox *trace;
+    QPushButton *readBtn, *writeBtn, *actBtn, *backupBtn, *restoreBtn, *flashBtn;
+    QMap<QString, QJsonObject> endpoints;
+    QMap<QString, int> rowOf;
+    bool ready = false, busy = false, stream = false, recovery = false, closing = false, flashing = false;
+    qint64 lastSample = -1;
+    QJsonObject current;
+    QString backupPath, restorePath;
+    QFile recording;
+    QPushButton *record;
+    void connectDevice(bool boot = false, bool scanOnly = false);
+    void disconnectDevice();
+    void handle(QJsonObject);
+    void send(QJsonObject cmd, bool markBusy = true);
+    void log(QString);
+    void refresh();
+    void clearLive();
+    void motion(bool update);
+    void action(QString name);
+    void showEndpoints(QJsonArray);
+    void recordToggle();
+    bool confirm(QString message);
+    QWidget *monitorPage();
+    QWidget *parameterPage();
+    QWidget *servicePage();
+    QString selected() const;
+    QJsonObject values() const;
+    void chooseFirmware();
+};

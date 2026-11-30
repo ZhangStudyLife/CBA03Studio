@@ -1,0 +1,62 @@
+#pragma once
+#include <QtCore>
+#include <bit>
+#include <functional>
+#include <stdexcept>
+struct Frame {
+    quint32 id = 0;
+    QByteArray data;
+    bool ext = true;
+    bool fd = false;
+};
+inline void require(bool ok, const QString &why) {
+    if (!ok)
+        throw std::runtime_error(why.toUtf8().constData());
+}
+inline QByteArray be32(quint32 n) {
+    QByteArray b(4, 0);
+    qToBigEndian(n, b.data());
+    return b;
+}
+inline QByteArray be16(quint16 n) {
+    QByteArray b(2, 0);
+    qToBigEndian(n, b.data());
+    return b;
+}
+inline quint32 u32(QByteArrayView b) { return qFromBigEndian<quint32>(b.data()); }
+inline float real32(QByteArrayView b) { return std::bit_cast<float>(u32(b)); }
+inline QByteArray floating(float n) { return be32(std::bit_cast<quint32>(n)); }
+struct CanTimeout : std::runtime_error {
+    CanTimeout() : std::runtime_error("等待 CAN 回包超时") {}
+};
+struct Channel {
+    virtual ~Channel() = default;
+    virtual void send(Frame f) = 0;
+    virtual Frame wait(const std::function<bool(const Frame &)> &match, int ms) = 0;
+    virtual void flush() = 0;
+    virtual void speed(int nominal, int data) = 0;
+};
+struct Protocol {
+    Channel &bus;
+    int node, seq = 0;
+    bool fd;
+    quint32 firmware = 0;
+    QMap<QString, QJsonObject> endpoints;
+    double gear = 0;
+    QMap<QString, double> limits;
+    void send(int pri, int type, QByteArray data = {}, int sequence = 0, int dest = -1);
+    Frame receive(int type, int sequence = -1, int timeout = 700);
+    Frame query(int type, QByteArray payload = {});
+    void describe();
+    QString read(const QString &name);
+    QString write(const QString &name, const QString &value);
+    void action(const QString &name);
+    void loadLimits();
+    QByteArray control(int mode, const QJsonObject &values);
+    QJsonObject ep(const QString &name) const;
+};
+quint16 descriptorCrc(QByteArrayView b);
+QByteArray encodeValue(QString type, QString value);
+QString decodeValue(QString type, QByteArrayView value);
+void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress);
+QByteArray firmwareImage(const QString &path);
