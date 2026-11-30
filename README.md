@@ -16,7 +16,7 @@ main 使用原厂固件。现有实机配置已验证 CAN FD 1M/5M。gs_usb 实�
 
 ### 使用达妙 gs_usb 固件
 
-单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。由原厂固件切换时，按达妙说明刷写适配器，再手动安装 gs_usb 版。两种构建使用独立安装目录。gs_usb 实验包从对应 Actions 运行获取并手动更新。
+单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。由原厂固件切换时，按达妙说明刷写适配器，再手动安装 gs_usb 版。两种构建使用独立安装目录。同渠道可原地更新，新安装器会拒绝覆盖另一渠道。gs_usb 实验包从对应 Actions 运行获取并手动更新。
 
 按构建章节安装同一工具链的 libusb，并运行 gs_usb 构建。程序生成在 `build/gsusb-dist/CBA03Studio.exe`。该构建使用 [gsusb-canfd](https://github.com/sorrowfeng/gsusb-canfd) 和 libusb，单独检查 gs_usb 发行包。Windows 实机已验证节点发现、版本、端点描述和 Classic CAN 遥测。
 
