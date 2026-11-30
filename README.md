@@ -10,7 +10,7 @@
 
 ## 连接这台电机
 
-main 使用原厂固件。现有实机配置已验证 CAN FD 1M/5M。gs_usb 实验版使用已刷 gs_usb 固件的单通道适配器，已验证 Classic 1M。连接前请关闭占用适配器的软件，并保留电机供电。打开工作台，选择 **CyberBeast · 扩展帧**、**Classic · 1 Mbit/s**、节点 **1**，点 **连接电机**。工作台通过对应后端打开 USB 模块，连接栏选择的是 CAN 总线速率，无需填 COM 口或串口波特率。节点未知时，**查找节点** 会监听 1.5 秒心跳，只有一个节点时自动填入。关闭心跳的设备可直接输入已知节点号连接。
+main 使用原厂固件。现有实机配置已验证 CAN FD 1M/5M。gs_usb 实验版使用已刷 gs_usb 固件的单通道适配器，已验证 Classic 1M。连接前请关闭占用适配器的软件，并保留电机供电。打开工作台，选择 **CyberBeast · 扩展帧**、节点 **1**，总线速率选电机当前配置。原厂版可选 **FD · 1M / 5M**，gs_usb 实验版用 **Classic · 1 Mbit/s**。然后点 **连接电机**。工作台通过对应后端打开 USB 模块，连接栏选择的是 CAN 总线速率，无需填 COM 口或串口波特率。节点未知时，**查找节点** 会监听 1.5 秒心跳，只有一个节点时自动填入。关闭心跳的设备可直接输入已知节点号连接。
 
 连接时只查询版本、端点和状态。主页可查看两条可切换的曲线、实时反馈和 CSV 记录。曲线还可选择实机返回的数值遥测端点，例如三相电流、编码器读数和速度误差。开始记录时选中的额外端点会写入 CSV。力矩与功率采用固件提供的估算值。Classic 与 FD 须匹配电机已生效的配置。
 
@@ -18,7 +18,7 @@ main 使用原厂固件。现有实机配置已验证 CAN FD 1M/5M。gs_usb 实�
 
 单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。由原厂固件切换时，按达妙说明刷写适配器，再手动安装 gs_usb 版。两种构建使用独立安装目录。gs_usb 实验包从对应 Actions 运行获取并手动更新。
 
-在 MSYS2 MinGW64 安装 `mingw-w64-x86_64-libusb` 后运行 `.\build.ps1 -GsUsb`，程序生成在 `build/gsusb-dist/CBA03Studio.exe`。该构建使用 [gsusb-canfd](https://github.com/sorrowfeng/gsusb-canfd) 和 libusb，单独检查 gs_usb 发行包。Windows 实机已验证节点发现、版本、端点描述和 Classic CAN 遥测。
+按构建章节安装同一工具链的 libusb，并运行 gs_usb 构建。程序生成在 `build/gsusb-dist/CBA03Studio.exe`。该构建使用 [gsusb-canfd](https://github.com/sorrowfeng/gsusb-canfd) 和 libusb，单独检查 gs_usb 发行包。Windows 实机已验证节点发现、版本、端点描述和 Classic CAN 遥测。
 
 ## 控制与维护
 

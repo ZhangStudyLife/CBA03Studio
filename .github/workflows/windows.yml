@@ -143,6 +143,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: CBA03Studio-windows-x64
+          compression-level: 0
           path: |
             out/CBA03Studio-gsusb-v*-windows-x64.exe
             out/CBA03Studio-gsusb-v*-windows-x64-portable.zip

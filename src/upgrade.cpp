@@ -45,7 +45,10 @@ QByteArray firmwareImage(const QString &path) {
         require(eof, "HEX 文件缺少结束记录");
     }
     require(image.size() >= 8 && image.size() <= end - base, "固件长度超出应用区");
-    auto sp = qFromLittleEndian<quint32>(image.constData()), pc = qFromLittleEndian<quint32>(image.constData() + 4);
+    QDataStream vectorTable(image);
+    vectorTable.setByteOrder(QDataStream::LittleEndian);
+    quint32 sp, pc;
+    vectorTable >> sp >> pc;
     require(sp > 0x20000000 && sp <= 0x20024000 && (sp & 3) == 0 && (pc & 1) && pc >= base && pc < base + image.size(),
             "向量表与 CBA03 应用区不符");
     return image;

@@ -14,7 +14,7 @@ runs:
         $year = [Globalization.ISOWeek]::GetYear([DateTime]::UtcNow)
         "week=$year-$week" >> $env:GITHUB_OUTPUT
         "path=$env:RUNNER_TEMP/cba03-msys2" >> $env:GITHUB_OUTPUT
-    - uses: actions/cache@v5
+    - uses: actions/cache/restore@v5
       id: cache
       if: github.ref_type != 'tag'
       with:
@@ -43,3 +43,8 @@ runs:
         if (!(Test-Path -LiteralPath (Join-Path $bin 'g++.exe'))) { throw "UCRT64 toolchain missing at $bin" }
         $bin >> $env:GITHUB_PATH
         & (Join-Path $env:MSYS_ROOT 'usr/bin/pacman.exe') -Q
+    - uses: actions/cache/save@v5
+      if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ steps.location.outputs.path }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
