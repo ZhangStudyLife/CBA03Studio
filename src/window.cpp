@@ -49,7 +49,7 @@ QPushButton *button(QString text, QBoxLayout *box, const std::function<void()> &
     return b;
 }
 } // namespace
-Window::Window() {
+Window::Window(bool selfTest) {
     setWindowTitle("CBA03 Studio · 关节工作台");
     resize(1170, 800);
     auto root = new QWidget;
@@ -151,11 +151,13 @@ Window::Window() {
     };
     auto checkTimer = new QTimer(this);
     connect(checkTimer, &QTimer::timeout, this, check);
-    checkTimer->start(6 * 60 * 60 * 1000);
-    if (QCoreApplication::arguments().contains("--update-failed"))
-        updateStatus->setText("上次安装未完成，当前版本已重新打开。请检查安装目录写权限并重试。");
-    else
-        QTimer::singleShot(1200, this, check);
+    if (!selfTest) {
+        checkTimer->start(6 * 60 * 60 * 1000);
+        if (QCoreApplication::arguments().contains("--update-failed"))
+            updateStatus->setText("上次安装未完成，当前版本已重新打开。请检查安装目录写权限并重试。");
+        else
+            QTimer::singleShot(1200, this, check);
+    }
     connect(&uiClock, &QTimer::timeout, this, [this] {
         if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream && !flashing &&
             !recording.isOpen() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget() &&

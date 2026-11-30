@@ -1,18 +1,42 @@
 param(
     [string]$Iscc = 'ISCC.exe',
     [string]$Dist = (Join-Path $PSScriptRoot '../dist'),
-    [string]$Output = (Join-Path $PSScriptRoot '../out')
+    [string]$Output = (Join-Path $PSScriptRoot '../out'),
+    [switch]$GsUsb
 )
 $ErrorActionPreference = 'Stop'
 $version = (Get-Content -Raw (Join-Path $PSScriptRoot '../VERSION')).Trim()
 $distPath = (Resolve-Path -LiteralPath $Dist).Path
-foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','Qt6Widgets.dll','platforms/qwindows.dll','libusb-1.0.dll') {
-    if (!(Test-Path -LiteralPath (Join-Path $distPath $name))) { throw "Missing runtime file: $name" }
+$required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','Qt6Widgets.dll','platforms/qwindows.dll','libusb-1.0.dll')
+$releaseName = 'CBA03Studio'
+if ($GsUsb) {
+    $releaseName = 'CBA03Studio-gsusb'
+    $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/gsusb-canfd.txt','licenses/inno-setup.txt')
+    if (Test-Path -LiteralPath (Join-Path $distPath 'libdm_device.dll')) {
+        throw 'The gs_usb release cannot contain the Damiao SDK.'
+    }
 }
-if ((Get-Item (Join-Path $distPath 'CBA03Studio.exe')).VersionInfo.ProductVersion -ne $version) {
-    throw 'The built application version differs from VERSION.'
+foreach ($name in $required) {
+    if (!(Test-Path -LiteralPath (Join-Path $distPath $name) -PathType Leaf)) { throw "Missing release file: $name" }
 }
+foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
+    if ((Get-Item -LiteralPath (Join-Path $distPath $name)).VersionInfo.ProductVersion -ne $version) {
+        throw "$name ProductVersion differs from VERSION."
+    }
+}
+
 $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
-& $Iscc /Qp "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" (Join-Path $PSScriptRoot 'studio.iss')
+$variant = if ($GsUsb) { @('/DGsUsb') } else { @() }
+$isccPath = (Get-Command $Iscc -CommandType Application).Source
+if ($GsUsb -and (Get-Item -LiteralPath $isccPath).VersionInfo.FileVersion -notmatch '^6\.7\.4(?:\D|$)') {
+    throw 'Install Inno Setup 6.7.4 to match the release source archive.'
+}
+& $isccPath /Qp "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @variant (Join-Path $PSScriptRoot 'studio.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
-Get-Item -LiteralPath (Join-Path $outputPath "CBA03Studio-v$version-windows-x64.exe") | Select-Object -ExpandProperty FullName
+$stem = "$releaseName-v$version-windows-x64"
+Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName
+if ($GsUsb) {
+    $zip = Join-Path $outputPath "$stem-portable.zip"
+    Compress-Archive -Path (Join-Path $distPath '*') -DestinationPath $zip -Force
+    Get-Item -LiteralPath $zip | Select-Object -ExpandProperty FullName
+}

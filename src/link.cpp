@@ -367,7 +367,8 @@ class Session {
     }
     QByteArray target;
     int mode = 0;
-    Session(StudioChannel &b, int node, bool fd) : bus(b), proto{b, node, 0, fd} {
+    Session(StudioChannel &b, int node, bool fd)
+        : bus(b), proto{.bus = b, .node = node, .fd = fd, .endpoints = {}, .limits = {}} {
         bus.observeTx = [this](const Frame &f) {
             if (trace)
                 output("frame",

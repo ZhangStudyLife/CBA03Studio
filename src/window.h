@@ -4,7 +4,7 @@
 #include <QtWidgets>
 class Window : public QMainWindow {
   public:
-    Window();
+    explicit Window(bool selfTest);
 
   protected:
     void closeEvent(QCloseEvent *) override;

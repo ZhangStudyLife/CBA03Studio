@@ -1,25 +1,36 @@
+#ifdef GsUsb
+#define ReleaseName "CBA03Studio-gsusb"
+#define InstallId "{{A5633A2C-0466-4928-8B29-0AD7892CD983}"
+#define DisplayName "CBA03 Studio (gs_usb)"
+#else
+#define ReleaseName "CBA03Studio"
+#define InstallId "{{1B8EABF3-9C49-47D3-93F2-BF7579C61795}"
+#define DisplayName "CBA03 Studio"
+#endif
+
 [Setup]
-AppId={{1B8EABF3-9C49-47D3-93F2-BF7579C61795}
-AppName=CBA03 Studio
+AppId={#InstallId}
+AppName={#DisplayName}
 AppVersion={#StudioVersion}
 AppPublisher=ZhangStudyLife
 AppPublisherURL=https://github.com/ZhangStudyLife
 AppSupportURL=https://github.com/ZhangStudyLife/CBA03Studio
-DefaultDirName={localappdata}\Programs\CBA03Studio
+DefaultDirName={localappdata}\Programs\{#ReleaseName}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-DefaultGroupName=CBA03 Studio
+DefaultGroupName={#DisplayName}
 DisableProgramGroupPage=yes
 WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=yes
 OutputDir={#OutputPath}
-OutputBaseFilename=CBA03Studio-v{#StudioVersion}-windows-x64
+OutputBaseFilename={#ReleaseName}-v{#StudioVersion}-windows-x64
 SetupIconFile=..\assets\studio.ico
 UninstallDisplayIcon={app}\CBA03Studio.exe
 VersionInfoVersion={#StudioVersion}.0
 VersionInfoProductVersion={#StudioVersion}
+VersionInfoProductTextVersion={#StudioVersion}
 VersionInfoProductName=CBA03 Studio
 AppMutex=CBA03Studio.Gui
 SetupMutex=CBA03Studio.Setup

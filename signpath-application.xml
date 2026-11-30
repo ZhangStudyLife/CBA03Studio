@@ -1,0 +1,13 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="CBA03Studio.exe" product-name="CBA03 Studio">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="CBA03Link.exe" product-name="CBA03 Studio">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="CBA03Apply.exe" product-name="CBA03 Studio">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

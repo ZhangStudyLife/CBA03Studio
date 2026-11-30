@@ -1,0 +1,7 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="CBA03Studio-gsusb-v*-windows-x64.exe" product-name="CBA03 Studio">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

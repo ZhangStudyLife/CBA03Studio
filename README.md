@@ -4,19 +4,19 @@
 
 ## 下载与自动更新
 
-从 [GitHub Releases](https://github.com/ZhangStudyLife/CBA03Studio/releases/latest) 下载带版本号的 Windows x64 安装包。安装到当前用户目录即可运行。设置页提供作者主页、项目 Star 入口和“检查并更新”。
+从 [GitHub Releases](https://github.com/ZhangStudyLife/CBA03Studio/releases/latest) 下载带版本号的 Windows x64 安装包或免安装 ZIP。公开发行版使用 gs_usb 固件。在 Windows 上解压 ZIP 后运行 CBA03Studio.exe，或运行安装包安装到当前用户目录。每个 Release 提供 SHA256SUMS.txt 和第三方对应源码。
 
 首次支持自动更新的版本为 1.0.0。开启自动更新后，程序在启动时和运行期间每 6 小时检查一次 GitHub 稳定版。它核对发布包的名称、字节数和 Release 更新清单中的 SHA-256，再等待电机断开、采集和固件操作结束、对话框关闭后安装并重新启动。设置里可以关闭自动更新。升级保留原程序路径和用户设置。
 
 ## 连接这台电机
 
-在达妙 DMTool 里关闭设备，保留电机供电。打开工作台，选择 **CyberBeast · 扩展帧**、**Classic · 1 Mbit/s**、节点 **1**，点 **连接电机**。工作台通过达妙 SDK 打开 USB 模块，连接栏选择的是 CAN 总线速率，无需填 COM 口或串口波特率。节点未知时，**查找节点** 会监听 1.5 秒心跳，只有一个节点时自动填入。关闭心跳的设备可直接输入已知节点号连接。
+公开 gs_usb 版使用已刷 gs_usb 固件的单通道适配器。仍使用原厂固件时，请按构建章节自备达妙 SDK 构建原厂版。连接前请关闭占用适配器的软件，并保留电机供电。打开工作台，选择 **CyberBeast · 扩展帧**、**Classic · 1 Mbit/s**、节点 **1**，点 **连接电机**。工作台通过对应后端打开 USB 模块，连接栏选择的是 CAN 总线速率，无需填 COM 口或串口波特率。节点未知时，**查找节点** 会监听 1.5 秒心跳，只有一个节点时自动填入。关闭心跳的设备可直接输入已知节点号连接。
 
 连接时只查询版本、端点和状态。主页可查看两条可切换的曲线、实时反馈和 CSV 记录。曲线还可选择实机返回的数值遥测端点，例如三相电流、编码器读数和速度误差。开始记录时选中的额外端点会写入 CSV。力矩与功率采用固件提供的估算值。Classic 与 FD 须匹配电机已生效的配置。
 
 ### 使用达妙 gs_usb 固件
 
-单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。出厂固件对应默认构建。
+单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。由原厂固件切换时，按达妙说明刷写适配器，再手动安装 gs_usb 版。两种构建使用独立更新清单和安装目录。
 
 在 MSYS2 MinGW64 安装 `mingw-w64-x86_64-libusb` 后运行 `.\build.ps1 -GsUsb`，程序生成在 `build/gsusb-dist/CBA03Studio.exe`。该构建使用 [gsusb-canfd](https://github.com/sorrowfeng/gsusb-canfd) 和 libusb，单独检查 gs_usb 发行包。Windows 实机已验证节点发现、版本、端点描述和 Classic CAN 遥测。
 
@@ -31,18 +31,28 @@
 
 ## 构建
 
-使用 Windows 64 位、Qt 6.8 或以上的 MinGW 工具链、CMake、Ninja 和达妙 DM_DeviceSDK 1.1.0。在 PowerShell 运行：
+使用 Windows 64 位、Qt 6.8 或更高版本、CMake 和 Ninja。公开 gs_usb 构建使用 MSYS2 UCRT64，在 PowerShell 中运行以下命令。
 
 ```powershell
-.\build.ps1 -QtBin 'C:\msys64\mingw64\bin' -DmRoot 'E:\dm-tools\DM_DeviceSDK'
+.\build.ps1 -QtBin 'C:\msys64\ucrt64\bin' -GsUsb -Strict
 ```
 
-脚本编译程序、运行离线协议测试，部署 Qt 平台插件、C++ 运行库和达妙通信库到 `dist`。测试覆盖五种控制编码、Classic CAN 的 64 位分段读取与超时重试、模拟 Bootloader 的擦写和读回失败处理。
+原厂固件用户可以自行安装达妙 DM_DeviceSDK 1.1.0，再使用原厂构建。
+
+```powershell
+.\build.ps1 -QtBin 'C:\msys64\ucrt64\bin' -DmRoot 'E:\dm-tools\DM_DeviceSDK'
+```
+
+公开构建需要对应工具链的 Qt6 和 libusb。Windows CI 中的 MSYS2 步骤列出完整软件包。脚本编译、运行 ctest 并部署运行时。gs_usb 默认输出 build/gsusb-dist，原厂构建默认输出 dist。
 
 协议对应 [robot_mc](https://github.com/cyberbeast0829/robot_mc) 的 `Core/Src/can_cyberbeast.c`、`Core/Src/can_mit.c` 和 `tools/blcan.py`。
 
 ## CI 与发布
 
-推送到 main 或提交 PR 后，GitHub Actions 会在 Windows x64 上编译、测试并打包。发布版本时修改仓库根目录的 `VERSION`，提交后推送对应的 `vX.Y.Z` 标签。标签与 `VERSION` 不一致会使构建失败。标签构建通过后，CD 将完整安装包 `CBA03Studio-vX.Y.Z-windows-x64.exe` 上传到 GitHub Releases，供客户端自动更新。
+PR 和 main 执行格式检查、编译、cppcheck、CodeQL 和安装冒烟测试。发版时更新 VERSION 和 CHANGELOG.md，合入 main 后打 vX.Y.Z 标签。标签构建通过后，发布安装 EXE、免安装 ZIP、SHA256SUMS.txt、对应第三方源码以及 CBA03Studio-gsusb-update.json。
 
-本地打包使用 Inno Setup 6。运行 `./build.ps1` 后执行 `./packaging/package.ps1 -Iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'`，安装包输出到 `out`。若工作台正在使用默认的 `dist` 目录，可将两条命令的 `-Dist` 参数均指向其他目录。
+项目自有源码和素材采用 [MIT](LICENSE)。随安装包和 ZIP 附带 THIRD_PARTY_LICENSES.md 和完整许可文件。对应源码和替换 Qt、libusb 的方法见 [运行时许可说明](packaging/RUNTIME-LICENSES.md)。原厂 SDK 由原厂构建用户自行取得。
+
+## Code signing policy
+
+详见 [代码签名政策](CODE_SIGNING.md)。每个 Release 标明实际签名状态。
