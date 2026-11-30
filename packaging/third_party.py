@@ -6,6 +6,7 @@ import filecmp
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
@@ -39,9 +40,11 @@ def download(url, target):
 def download_source(folder, name):
     archive = folder / name
     download(MSYS_SOURCES + name, archive)
-    # Use Windows bsdtar, which reads zstd packages without a companion executable on PATH.
-    contents = subprocess.check_output([str(SYSTEM_TOOLS / "tar.exe"), "-tf", str(archive)],
-                                       text=True, encoding="utf-8", errors="replace").splitlines()
+    try:
+        with tarfile.open(archive, 'r:zst') as source:
+            contents = source.getnames()
+    except (tarfile.TarError, OSError) as error:
+        raise RuntimeError(f"Cannot read the MSYS2 source archive {name}: {error}") from error
     if not any(Path(entry).name == "PKGBUILD" for entry in contents):
         raise RuntimeError(f"Missing MSYS2 build recipe in {name}")
 
