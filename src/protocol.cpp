@@ -7,13 +7,12 @@ void Protocol::send(int pri, int type, QByteArray data, int sequence, int dest) 
                  (sequence & 3);
     bus.send({id, data, true, fd});
 }
+bool Protocol::isReply(const Frame &f, int type, int sequence) const {
+    return f.ext && int((f.id >> 18) & 255) == type && int((f.id >> 2) & 255) == node && ((f.id >> 10) & 255) == 254 &&
+           (sequence < 0 || int(f.id & 3) == sequence);
+}
 Frame Protocol::receive(int type, int sequence, int timeout) {
-    return bus.wait(
-        [=, this](const Frame &f) {
-            return f.ext && int((f.id >> 18) & 255) == type && int((f.id >> 2) & 255) == node &&
-                   ((f.id >> 10) & 255) == 254 && (sequence < 0 || int(f.id & 3) == sequence);
-        },
-        timeout);
+    return bus.wait([&](const Frame &f) { return isReply(f, type, sequence); }, timeout);
 }
 Frame Protocol::query(int type, QByteArray payload) {
     for (int attempt = 0;; ++attempt) {

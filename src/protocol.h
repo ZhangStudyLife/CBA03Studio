@@ -26,8 +26,11 @@ inline QByteArray be16(quint16 n) {
 inline quint32 u32(QByteArrayView b) { return qFromBigEndian<quint32>(b.data()); }
 inline float real32(QByteArrayView b) { return std::bit_cast<float>(u32(b)); }
 inline QByteArray floating(float n) { return be32(std::bit_cast<quint32>(n)); }
-struct CanTimeout : std::runtime_error {
-    CanTimeout() : std::runtime_error("等待 CAN 回包超时") {}
+struct CanNoReply : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+struct CanTimeout : CanNoReply {
+    CanTimeout() : CanNoReply("等待 CAN 回包超时") {}
 };
 struct Channel {
     virtual ~Channel() = default;
@@ -45,6 +48,7 @@ struct Protocol {
     double gear = 0;
     QMap<QString, double> limits;
     void send(int pri, int type, QByteArray data = {}, int sequence = 0, int dest = -1);
+    bool isReply(const Frame &f, int type, int sequence) const;
     Frame receive(int type, int sequence = -1, int timeout = 700);
     Frame query(int type, QByteArray payload = {});
     void describe();
