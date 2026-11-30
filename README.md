@@ -14,6 +14,12 @@
 
 连接时只查询版本、端点和状态。主页可查看两条可切换的曲线、实时反馈和 CSV 记录。曲线还可选择实机返回的数值遥测端点，例如三相电流、编码器读数和速度误差。开始记录时选中的额外端点会写入 CSV。力矩与功率采用固件提供的估算值。Classic 与 FD 须匹配电机已生效的配置。
 
+### 使用达妙 gs_usb 固件
+
+单路模块刷入达妙官方 `dm_usb2canfd_gsusb_1003.enc` 后，Windows 应枚举出 `1D50:606F`、接口 `damiao_gscan_compat`。使用 gs_usb 版 Studio，连接参数仍是 **CyberBeast · 扩展帧 / Classic · 1 Mbit/s / 节点 1**。出厂固件对应默认构建。
+
+在 MSYS2 MinGW64 安装 `mingw-w64-x86_64-libusb` 后运行 `.\build.ps1 -GsUsb`，程序生成在 `build/gsusb-dist/CBA03Studio.exe`。该构建使用 [gsusb-canfd](https://github.com/sorrowfeng/gsusb-canfd) 和 libusb，单独检查 gs_usb 发行包。Windows 实机已验证节点发现、版本、端点描述和 Classic CAN 遥测。
+
 ## 控制与维护
 
 - **实时监测与控制**支持 MIT、位置 CSP、速度 CSV、输出轴力矩、电机 q 轴电流。MIT 位置使用 rad，CSP 位置使用度，CSV 速度使用 rpm。选择模式和目标后点“使能并开始周期控制”，运行期间通过“应用新的目标”更新。F6 向当前节点发停止指令，F12 发送 CyberBeast 全总线急停。

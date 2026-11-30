@@ -25,7 +25,7 @@ StudioRelease studioRelease(const QJsonObject &metadata, const QString &current)
     result.version = tag.mid(1);
     if (QVersionNumber::fromString(result.version) <= QVersionNumber::fromString(current))
         return {};
-    result.filename = "CBA03Studio-" + tag + "-windows-x64.exe";
+    result.filename = STUDIO_RELEASE_NAME "-" + tag + "-windows-x64.exe";
     result.download =
         QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/download/" + tag + "/" + result.filename);
     for (auto value : metadata.value("assets").toArray()) {
@@ -54,7 +54,7 @@ StudioUpdater::StudioUpdater(QObject *parent) : QObject(parent) {
             continue;
         QDir folder(entry.absoluteFilePath());
         for (const auto &name :
-             folder.entryList({"CBA03Apply.exe", "CBA03Studio-v*-windows-x64.exe"}, QDir::Files))
+             folder.entryList({"CBA03Apply.exe", STUDIO_RELEASE_NAME "-v*-windows-x64.exe"}, QDir::Files))
             QFile::remove(folder.filePath(name));
         QDir().rmdir(entry.absoluteFilePath());
     }
@@ -77,7 +77,7 @@ void StudioUpdater::check() {
     if (active || staged)
         return;
     report("正在检查 GitHub 发布…");
-    auto r = request(QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/CBA03Studio-update.json"));
+    auto r = request(QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/" STUDIO_RELEASE_NAME "-update.json"));
     auto *reply = active = network.get(r);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();

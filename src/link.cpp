@@ -1,10 +1,14 @@
-#include "protocol.h"
+#include "buffered_channel.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#ifdef STUDIO_GS_USB
+#include "gs_usb_channel.h"
+#else
 #include <dmcan.h>
+#endif
 #include <iostream>
 #include <mutex>
 #include <numbers>
@@ -44,6 +48,7 @@ void readCommands() {
     ended = true;
     inputReady.notify_one();
 }
+#ifndef STUDIO_GS_USB
 // The single-channel adapter retains unread CAN and command replies across Windows USB handles.
 // SDK 1.1.0 can interpret an old acknowledgement as its discovery reply and crash inside open_device().
 void drainPreviousUsbSession() {
@@ -79,13 +84,9 @@ void drainPreviousUsbSession() {
         }
     }
 }
-class Damiao final : public Channel {
+class Damiao final : public BufferedChannel {
     dmcan_context *context = nullptr;
     dmcan_device_handle *device = nullptr;
-    std::mutex mutex;
-    std::condition_variable ready;
-    std::deque<Frame> frames;
-    std::atomic_bool busError = false;
     bool enabled = false;
     static inline Damiao *instance = nullptr;
     static void rx(dmcan_device_handle *, usb_rx_frame_t *raw) {
@@ -95,19 +96,14 @@ class Damiao final : public Channel {
             raw->head.can_id,
             QByteArray(reinterpret_cast<char *>(raw->payload), dmcan_utils_get_len_from_dlc(raw->head.dlc)),
             bool(raw->head.ext), bool(raw->head.canfd)};
-        std::lock_guard guard(instance->mutex);
-        if (instance->frames.size() >= 32768)
-            instance->frames.pop_front();
-        instance->frames.push_back(std::move(f));
-        instance->ready.notify_one();
+        instance->enqueue(std::move(f));
     }
     static void err(dmcan_device_handle *, usb_rx_frame_t *) {
-        instance->busError = true;
-        instance->ready.notify_one();
+        instance->reportError();
     }
 
   public:
-    std::function<void(const Frame &)> observe, observeTx;
+    using BufferedChannel::BufferedChannel;
     dmcan_channel_can_info_t original{};
     bool changed = false;
     void open(int nominal, int data) {
@@ -140,7 +136,7 @@ class Damiao final : public Channel {
         require(dmcan_device_set_channel_baudrate(device, 0, info),
                 QString("达妙模块拒绝 %1 bit/s，适配器报告原速率为 %2").arg(nominal).arg(previous));
         changed = true;
-        busError = false;
+        clearError();
     }
     void speed(int nominal, int data) override {
         dmcan_channel_can_info_t info{};
@@ -155,21 +151,6 @@ class Damiao final : public Channel {
         if (context)
             dmcan_context_destroy(context);
     }
-    void pump() {
-        std::deque<Frame> received;
-        {
-            std::lock_guard guard(mutex);
-            received.swap(frames);
-        }
-        for (const auto &f : received)
-            if (observe)
-                observe(f);
-        require(!busError.exchange(false), "CAN 总线报错");
-    }
-    void flush() override {
-        std::lock_guard guard(mutex);
-        frames.clear();
-    }
     void send(Frame f) override {
         int dlc = dmcan_utils_get_dlc_from_len(f.data.size());
         require(dlc >= 0 && dlc <= 15, "CAN 帧长度无效");
@@ -180,33 +161,16 @@ class Damiao final : public Channel {
         if (observeTx)
             observeTx(f);
     }
-    Frame wait(const std::function<bool(const Frame &)> &match, int ms) override {
-        auto until = Clock::now() + std::chrono::milliseconds(ms);
-        while (Clock::now() < until) {
-            require(!ended && !interruptWait, "操作已中断");
-            require(!busError.exchange(false), "CAN 报错，请检查速率、接线及终端电阻");
-            Frame f;
-            {
-                std::unique_lock guard(mutex);
-                if (frames.empty())
-                    ready.wait_until(guard, std::min(until, Clock::now() + 20ms));
-                if (frames.empty())
-                    continue;
-                f = std::move(frames.front());
-                frames.pop_front();
-            }
-            if (observe)
-                observe(f);
-            if (match(f))
-                return f;
-        }
-        throw CanTimeout();
-    }
+
 };
+using StudioChannel = Damiao;
+#else
+using StudioChannel = GsUsbChannel;
+#endif
 QString version(quint32 v) { return QString("%1.%2.%3").arg(v >> 16).arg((v >> 8) & 255).arg(v & 255); }
 class Session {
   public:
-    Damiao &bus;
+    StudioChannel &bus;
     Protocol proto;
     QJsonObject latest;
     QMap<int, Clock::time_point> received;
@@ -393,7 +357,7 @@ class Session {
     }
     QByteArray target;
     int mode = 0;
-    Session(Damiao &b, int node, bool fd) : bus(b), proto{b, node, 0, fd} {
+    Session(StudioChannel &b, int node, bool fd) : bus(b), proto{b, node, 0, fd} {
         bus.observeTx = [this](const Frame &f) {
             if (trace)
                 output(
@@ -610,7 +574,7 @@ int main(int argc, char **argv) {
         return 2;
     int node = args[1].toInt(), arb = args[2].toInt(), data = args[3].toInt();
     bool recovery = args[4] == "boot";
-    auto bus = new Damiao;
+    auto bus = new StudioChannel([] { return ended || interruptWait; });
     auto session = new Session(*bus, node, data > 0);
     int rc = 0;
     std::thread(readCommands).detach();

@@ -1,14 +1,23 @@
 param(
     [string]$QtBin = 'C:\msys64\mingw64\bin',
     [string]$DmRoot = 'E:\dm-tools\DM_DeviceSDK',
-    [string]$Dist = (Join-Path $PSScriptRoot 'dist')
+    [string]$Dist,
+    [switch]$GsUsb
 )
 $ErrorActionPreference='Stop'
 $env:Path="$QtBin;$env:Path"
 $build=Join-Path $PSScriptRoot 'build/cmake'
+$gsFlag='OFF'
+if($GsUsb){
+    $gsFlag='ON'
+    $build=Join-Path $PSScriptRoot 'build/gsusb-cmake'
+    if(!$Dist){$Dist=Join-Path $PSScriptRoot 'build/gsusb-dist'}
+}
+if(!$Dist){$Dist=Join-Path $PSScriptRoot 'dist'}
 $dist=[IO.Path]::GetFullPath($Dist)
+if($GsUsb -and (Test-Path (Join-Path $dist 'libdm_device.dll'))){throw 'Choose an empty gs_usb output directory.'}
 function Check-Result { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXITCODE)"} }
-cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
+cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DSTUDIO_GS_USB=$gsFlag" "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
 Check-Result
 cmake --build $build --parallel 5
 Check-Result
@@ -36,5 +45,8 @@ while($queue.Count){
             $queue.Enqueue($target)
         }
     }
+}
+if($GsUsb){
+    Copy-Item (Join-Path (Split-Path $QtBin) 'share/licenses/libusb/COPYING') (Join-Path $dist 'licenses/libusb.txt')
 }
 Write-Output "$dist/CBA03Studio.exe"

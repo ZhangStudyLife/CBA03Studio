@@ -1,0 +1,72 @@
+#pragma once
+#include "buffered_channel.h"
+#include <canfd/device.hpp>
+#include <chrono>
+#include <thread>
+
+class GsUsbChannel final : public BufferedChannel {
+    canfd::CanFdBus bus;
+    canfd::AdapterInfo adapter;
+    std::jthread reader;
+
+  public:
+    using BufferedChannel::BufferedChannel;
+    void open(int nominal, int data) {
+        const auto devices = canfd::scanAdapters(0x1d50, 0x606f);
+        require(devices.size() == 1, "请连接一块已切换 gs_usb 固件的单路 USB2CANFD");
+        adapter = devices.front();
+        speed(nominal, data);
+    }
+    void speed(int nominal, int data) override {
+        shutdown();
+        flush();
+        clearError();
+        bus.open(adapter);
+        canfd::BusConfig config;
+        config.bitrate = nominal;
+        config.fd = data > 0;
+        config.data_bitrate = data;
+        config.sample_point = 0.875;
+        // The DM gs_usb firmware appends a 32-bit hardware timestamp to RX frames.
+        config.hw_timestamp = true;
+        config.drop_echo = true;
+        bus.configure(config);
+        reader = std::jthread([this](std::stop_token stop) {
+            try {
+                while (!stop.stop_requested()) {
+                    canfd::CanFrame rx;
+                    if (!bus.receive(rx, std::chrono::milliseconds(30)))
+                        continue;
+                    if (rx.error || rx.overflow) {
+                        reportError();
+                        continue;
+                    }
+                    if (!rx.remote && !rx.echo && rx.channel == 0)
+                        enqueue({rx.id, QByteArray(reinterpret_cast<const char *>(rx.data.data()), rx.size),
+                                 rx.extended, rx.fd});
+                }
+            } catch (const std::exception &) {
+                reportError();
+            }
+        });
+    }
+    void send(Frame f) override {
+        canfd::CanFrame tx;
+        require(f.data.size() <= (f.fd ? 64 : 8), "CAN 数据长度无效");
+        tx.id = f.id;
+        tx.extended = f.ext;
+        tx.fd = tx.brs = f.fd;
+        tx.size = f.data.size();
+        std::copy(f.data.begin(), f.data.end(), tx.data.begin());
+        bus.send(tx, true);
+        if (observeTx)
+            observeTx(f);
+    }
+    void shutdown() {
+        if (reader.joinable()) {
+            reader.request_stop();
+            reader.join();
+        }
+        bus.close();
+    }
+};

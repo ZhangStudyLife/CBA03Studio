@@ -2,7 +2,7 @@
 #include "version.h"
 #include <iostream>
 int main() {
-    const QString asset = "CBA03Studio-v1.10.0-windows-x64.exe";
+    const QString asset = STUDIO_RELEASE_NAME "-v1.10.0-windows-x64.exe";
     QJsonObject file{{"name", asset},
                      {"state", "uploaded"},
                      {"size", 512},
