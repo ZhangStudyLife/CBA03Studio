@@ -200,6 +200,8 @@ QWidget *Window::monitorPage() {
         for (const auto &s : signalsList)
             box->addItem(QString("%1 (%2)").arg(s.name, s.unit), s.key);
         signalBox[i] = box;
+        box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        box->setMinimumContentsLength(23);
         box->setCurrentIndex(i == 0 ? 0 : 2);
         bar->addWidget(box);
         bar->addStretch();
@@ -207,7 +209,10 @@ QWidget *Window::monitorPage() {
             record = button("记录 CSV", bar, [this] { recordToggle(); });
         plots[i] = new Plot;
         left->addWidget(plots[i], 1);
-        connect(box, &QComboBox::currentIndexChanged, this, [this, i] { plots[i]->clear(); });
+        connect(box, &QComboBox::currentIndexChanged, this, [this, i] {
+            plots[i]->clear();
+            updateWatches();
+        });
     }
     auto panel = new QGroupBox("单关节控制");
     panel->setMinimumWidth(290);
@@ -507,7 +512,23 @@ void Window::refresh() {
         if (b->property("endpoint").isValid())
             b->setEnabled(idle && endpoints.contains(b->property("endpoint").toString()));
 }
+void Window::updateWatches() {
+    if (!ready || recovery || legacy)
+        return;
+    QStringList names = csvEndpoints;
+    for (auto box : signalBox)
+        if (box->currentData().toString().startsWith("telemetry."))
+            names << box->currentData().toString();
+    names.removeDuplicates();
+    send({{"op", "watch"}, {"names", QJsonArray::fromStringList(names)}}, false);
+}
 void Window::clearLive() {
+    csvEndpoints.clear();
+    for (auto box : signalBox) {
+        QSignalBlocker quiet(box);
+        while (box->count() > int(std::size(signalsList)))
+            box->removeItem(box->count() - 1);
+    }
     if (recording.isOpen()) {
         recording.close();
         record->setText("记录 CSV");
@@ -598,6 +619,8 @@ void Window::recordToggle() {
     if (recording.isOpen()) {
         recording.close();
         record->setText("记录 CSV");
+        csvEndpoints.clear();
+        updateWatches();
         return;
     }
     if (!ready || recovery) {
@@ -612,8 +635,16 @@ void Window::recordToggle() {
         log(recording.errorString());
         return;
     }
+    csvEndpoints.clear();
+    for (auto box : signalBox)
+        if (box->currentData().toString().startsWith("telemetry."))
+            csvEndpoints << box->currentData().toString();
+    csvEndpoints.removeDuplicates();
     recording.write("time_iso,pos_rad,vel_rad_s,iq_A,id_A,vbus_V,ibus_est_A,motor_C,fet_C,power_est_W,"
-                    "mechanical_est_W,torque_est_Nm,axis,fault\n");
+                    "mechanical_est_W,torque_est_Nm,axis,fault");
+    for (const auto &name : csvEndpoints)
+        recording.write("," + name.toUtf8());
+    recording.write("\n");
     record->setText("结束记录");
 }
 void Window::showEndpoints(QJsonArray list) {
@@ -623,6 +654,13 @@ void Window::showEndpoints(QJsonArray list) {
         auto o = item.toObject();
         auto key = o["name"].toString();
         endpoints[key] = o;
+        const auto type = o["type"].toString();
+        if (key.startsWith("telemetry.") && o["access"].toString().contains('r') && type != "double" &&
+            !type.endsWith("64")) {
+            QString unit = o["unit"].toString();
+            for (auto box : signalBox)
+                box->addItem(unit.isEmpty() ? key : key + " (" + unit + ")", key);
+        }
         rowOf[key] = row;
         QString range =
             o.contains("min") || o.contains("max")
@@ -684,6 +722,8 @@ void Window::handle(QJsonObject o) {
             for (auto s : signalsList)
                 vals << (o[s.key].isDouble() ? QString::number(o[s.key].toDouble(), 'g', 10) : QString());
             vals << QString::number(o["axis"].toInt()) << QString::number(o["fault"].toInt());
+            for (const auto &key : csvEndpoints)
+                vals << (o[key].isDouble() ? QString::number(o[key].toDouble(), 'g', 10) : QString());
             if (recording.write((vals.join(',') + "\n").toUtf8()) < 0) {
                 log(recording.errorString());
                 recordToggle();
@@ -711,7 +751,7 @@ void Window::handle(QJsonObject o) {
             log(file.errorString());
     } else if (e == "done") {
         auto op = o["op"].toString();
-        if (op != "trace")
+        if (op != "trace" && op != "watch")
             busy = false;
         if (op == "start")
             stream = true;

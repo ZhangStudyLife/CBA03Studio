@@ -44,6 +44,41 @@ void readCommands() {
     ended = true;
     inputReady.notify_one();
 }
+// The single-channel adapter retains unread CAN and command replies across Windows USB handles.
+// SDK 1.1.0 can interpret an old acknowledgement as its discovery reply and crash inside open_device().
+void drainPreviousUsbSession() {
+    struct UsbContext;
+    struct UsbDevice;
+    QLibrary lib(QCoreApplication::applicationDirPath() + "/libusb-1.0.dll");
+    auto init = reinterpret_cast<int (*)(UsbContext **)>(lib.resolve("libusb_init"));
+    auto exit = reinterpret_cast<void (*)(UsbContext *)>(lib.resolve("libusb_exit"));
+    auto open = reinterpret_cast<UsbDevice *(*)(UsbContext *, quint16, quint16)>(
+        lib.resolve("libusb_open_device_with_vid_pid"));
+    auto close = reinterpret_cast<void (*)(UsbDevice *)>(lib.resolve("libusb_close"));
+    auto claim = reinterpret_cast<int (*)(UsbDevice *, int)>(lib.resolve("libusb_claim_interface"));
+    auto release = reinterpret_cast<int (*)(UsbDevice *, int)>(lib.resolve("libusb_release_interface"));
+    auto read = reinterpret_cast<int (*)(UsbDevice *, quint8, unsigned char *, int, int *, unsigned int)>(
+        lib.resolve("libusb_bulk_transfer"));
+    require(init && exit && open && close && claim && release && read, "无法加载达妙 SDK 随附的 libusb");
+    UsbContext *ctx = nullptr;
+    require(init(&ctx) == 0, "初始化 USB 失败");
+    auto cleanup = qScopeGuard([&] { exit(ctx); });
+    auto dev = open(ctx, 0x34b7, 0x6877);
+    require(dev, "无法打开达妙 USB 接口");
+    auto closeDevice = qScopeGuard([&] { close(dev); });
+    unsigned char buffer[32768];
+    for (int iface : {0, 1}) {
+        require(claim(dev, iface) == 0, "达妙 USB 接口被占用，请关闭 DMTool 的设备连接");
+        auto releaseInterface = qScopeGuard([&] { release(dev, iface); });
+        for (int batch = 0; batch < 16; ++batch) {
+            int bytes = 0;
+            int rc = read(dev, quint8(0x81 + iface), buffer, sizeof(buffer), &bytes, 40);
+            if (rc == -7)
+                break; // LIBUSB_ERROR_TIMEOUT means the input pipe is empty.
+            require(rc == 0, "清理上次 USB 会话的接收数据失败");
+        }
+    }
+}
 class Damiao final : public Channel {
     dmcan_context *context = nullptr;
     dmcan_device_handle *device = nullptr;
@@ -80,43 +115,43 @@ class Damiao final : public Channel {
         dmcan_context_create(&context);
         require(context && dmcan_find_devices_with_type(context, USB2CANFD) == 1,
                 "需要一块单通道达妙 USB2CANFD，请检查 USB 或关闭占用设备的 DMTool");
+        drainPreviousUsbSession();
         require(dmcan_device_get(context, &device, 0) && dmcan_device_open(device),
                 "无法打开达妙模块，请在 DMTool 中点击“关闭设备”");
-        require(dmcan_device_get_channel_baudrate(device, 0, &original), "无法读取达妙模块速率");
         dmcan_device_hook_recv_callback(device, rx);
+        dmcan_device_hook_sent_callback(device, [](dmcan_device_handle *, usb_rx_frame_t *) {});
         dmcan_device_hook_err_callback(device, err);
-        speed(nominal, data);
-    }
-    void speed(int nominal, int data) override {
-        if (enabled) {
-            dmcan_device_disable_channel(device, 0);
-            enabled = false;
-        }
-        dmcan_channel_can_info_t info{};
-        require(dmcan_device_get_channel_baudrate(device, 0, &info), "读取速率失败");
-        if (info.can_baudrate != quint32(nominal) || info.canfd != bool(data) ||
-            (data && info.canfd_baudrate != quint32(data))) {
-            info.canfd = data != 0;
-            info.can_baudrate = nominal;
-            info.canfd_baudrate = data;
-            info.can_sp = .75f;
-            info.canfd_sp = data ? .75f : 0;
-            require(dmcan_device_set_channel_baudrate(device, 0, info), "达妙模块拒绝所选速率");
-            changed = true;
-        }
-        if (!dmcan_device_enable_channel(device, 0)) {
-            dmcan_device_disable_channel(device, 0);
-            std::this_thread::sleep_for(80ms);
-            require(dmcan_device_enable_channel(device, 0), "开启 CAN 通道失败");
-        }
+        require(dmcan_device_enable_channel(device, 0), "开启 CAN 通道失败");
         enabled = true;
+        require(dmcan_device_get_channel_baudrate(device, 0, &original), "无法读取达妙模块速率");
+        configure(original, nominal, data);
+    }
+    void configure(dmcan_channel_can_info_t info, int nominal, int data) {
+        if (info.can_baudrate == quint32(nominal) && info.canfd == bool(data) &&
+            (!data || info.canfd_baudrate == quint32(data)))
+            return;
+        auto previous = info.can_baudrate;
+        info.channel = 0;
+        info.canfd = data != 0;
+        info.can_baudrate = nominal;
+        info.canfd_baudrate = data ? data : 2000000;
+        info.can_sp = .75f;
+        info.canfd_sp = .75f;
+        require(dmcan_device_set_channel_baudrate(device, 0, info),
+                QString("达妙模块拒绝 %1 bit/s，适配器报告原速率为 %2").arg(nominal).arg(previous));
+        changed = true;
         busError = false;
     }
+    void speed(int nominal, int data) override {
+        dmcan_channel_can_info_t info{};
+        require(dmcan_device_get_channel_baudrate(device, 0, &info), "读取适配器当前速率失败");
+        configure(info, nominal, data);
+    }
     void shutdown() {
-        if (enabled)
-            dmcan_device_disable_channel(device, 0);
         if (changed)
             dmcan_device_set_channel_baudrate(device, 0, original);
+        if (enabled)
+            dmcan_device_disable_channel(device, 0);
         if (context)
             dmcan_context_destroy(context);
     }
@@ -177,17 +212,40 @@ class Session {
     QMap<int, Clock::time_point> received;
     Clock::time_point linkStart = Clock::now();
     int queryIndex = 0;
-    int torqueId = -1;
+    QMap<int, QString> watches;
+    void setWatches(QJsonArray names) {
+        for (const auto &key : watches)
+            latest.remove(key);
+        watches.clear();
+        names.append("telemetry.torque");
+        for (auto v : names) {
+            QString name = v.toString();
+            if (!name.startsWith("telemetry.") || !proto.endpoints.contains(name))
+                continue;
+            auto ep = proto.ep(name);
+            auto type = ep["type"].toString();
+            if (ep["access"].toString().contains('r') && type != "double" && !type.endsWith("64"))
+                watches.insert(ep["id"].toInt(), name);
+        }
+    }
     void observeQuery(const Frame &f) {
-        if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 10) & 255) != 254 ||
-            f.data.size() < 8)
+        if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 10) & 255) != 254)
             return;
         int type = (f.id >> 18) & 255;
-        if (type == 0x20 && (f.id & 3) == 0 && torqueId >= 0 && f.data.mid(1, 2) == be16(torqueId) &&
-            quint8(f.data[3]) == 4) {
-            latest["torque"] = std::bit_cast<float>(qFromLittleEndian<quint32>(f.data.constData() + 4));
+        if (type == 0x20 && (f.id & 3) == 0 && f.data.size() >= 4) {
+            int id = qFromBigEndian<quint16>(f.data.constData() + 1), size = quint8(f.data[3]);
+            auto key = watches.value(id);
+            if (!key.isEmpty() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
+                QString t = proto.ep(key)["type"].toString();
+                auto decoded = decodeValue(t, QByteArrayView(f.data).sliced(4, size));
+                latest[key] = t == "bool" ? double(decoded == "true") : decoded.toDouble();
+                if (key == "telemetry.torque")
+                    latest["torque"] = latest[key];
+            }
             return;
         }
+        if (f.data.size() < 8)
+            return;
         double a = real32(f.data), b = real32(QByteArrayView(f.data).sliced(4));
         switch (type) {
         case 0x41:
@@ -234,8 +292,8 @@ class Session {
         queryIndex = (queryIndex + 1) % 6;
         if (queryIndex != 0)
             return;
-        if (torqueId >= 0)
-            proto.send(4, 0x20, QByteArray(1, 0) + be16(torqueId) + char(4) + be32(0), 0);
+        for (auto it = watches.cbegin(); it != watches.cend(); ++it)
+            proto.send(4, 0x20, QByteArray(1, 0) + be16(it.key()) + char(4) + be32(0), 0);
         if (now - linkStart > 2500ms) {
             for (int key : types)
                 require(received.contains(key) && now - received[key] < 1800ms,
@@ -377,8 +435,7 @@ class Session {
         proto.describe();
         proto.gear = proto.read("config.gr").toDouble();
         require(proto.gear > 0, "减速比无效");
-        if (proto.endpoints.contains("telemetry.torque"))
-            torqueId = proto.ep("telemetry.torque")["id"].toInt();
+        setWatches({});
         QJsonArray list;
         for (const auto &ep : proto.endpoints)
             list.append(ep);
@@ -449,6 +506,10 @@ class Session {
         }
         if (op == "stop" || op == "estop") {
             stop(op == "estop");
+            return;
+        }
+        if (op == "watch") {
+            setWatches(c["names"].toArray());
             return;
         }
         if (op == "trace") {

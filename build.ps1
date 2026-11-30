@@ -7,7 +7,7 @@ $env:Path="$QtBin;$env:Path"
 $build=Join-Path $PSScriptRoot 'build/cmake'
 $dist=Join-Path $PSScriptRoot 'dist'
 function Check-Result { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXITCODE)"} }
-cmake -S $PSScriptRoot -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
+cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
 Check-Result
 cmake --build $build --parallel 5
 Check-Result

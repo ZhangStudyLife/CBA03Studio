@@ -39,7 +39,9 @@ class Window : public QMainWindow {
     bool ready = false, busy = false, stream = false, recovery = false, closing = false, flashing = false;
     qint64 lastSample = -1;
     QJsonObject current;
-    QString backupPath, restorePath;
+    QString backupPath;
+    QStringList csvEndpoints;
+    void updateWatches();
     QFile recording;
     QPushButton *record;
     void connectDevice(bool boot = false, bool scanOnly = false);
