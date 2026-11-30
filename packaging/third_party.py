@@ -3,14 +3,16 @@
 import argparse
 import concurrent.futures
 import filecmp
+import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path
 
 MSYS_SOURCES = "https://repo.msys2.org/mingw/sources/"
+SYSTEM_TOOLS = Path(os.environ["SystemRoot"]) / "System32"
 INNO_SOURCE = "https://github.com/jrsoftware/issrc/archive/refs/tags/is-6_7_4.zip"
 REVIEWED_BASES = set("""
 brotli bzip2 crt double-conversion freetype gcc gettext glib2 graphite2
@@ -22,16 +24,27 @@ md4c pcre2 qt6-base qt6-svg winpthreads zlib zstd
 def package_data(path):
     values = {}
     for field in path.read_text(encoding="utf-8").strip().split("\n\n"):
+        if not field.strip():
+            continue
         key, *entries = field.splitlines()
         values[key] = entries
     return values
 
 
+def download(url, target):
+    subprocess.run([str(SYSTEM_TOOLS / "curl.exe"), "--fail", "--silent", "--show-error", "--location",
+                    "--retry", "2", "--retry-all-errors", "--connect-timeout", "15", "--max-time", "120",
+                    "--output", str(target), url], check=True)
+
+
 def download_source(folder, name):
     archive = folder / name
-    with urllib.request.urlopen(MSYS_SOURCES + name, timeout=60) as response, archive.open("wb") as output:
-        shutil.copyfileobj(response, output)
-    contents = subprocess.check_output(["tar", "-tf", str(archive)], text=True).splitlines()
+    download(MSYS_SOURCES + name, archive)
+    try:
+        with tarfile.open(archive, 'r:zst') as source:
+            contents = source.getnames()
+    except (tarfile.TarError, OSError) as error:
+        raise RuntimeError(f"Cannot read the MSYS2 source archive {name}: {error}") from error
     if not any(Path(entry).name == "PKGBUILD" for entry in contents):
         raise RuntimeError(f"Missing MSYS2 build recipe in {name}")
 
@@ -78,8 +91,14 @@ def main():
     # The standalone updater helper links statically so it can run from a temp
     # directory. Include its GCC and MinGW-w64 runtime sources and notices too.
     package_prefix = "mingw-w64-" + ("ucrt-" if prefix.name == "ucrt64" else "") + "x86_64-"
-    for name in ["gcc-libs", "crt", "headers", "winpthreads"]:
-        shipped.setdefault(package_prefix + name, []).append("CBA03Apply.exe (toolchain runtime/headers)")
+    static_runtime = "CBA03Apply.exe (toolchain runtime/headers)"
+    for name in ["crt", "headers", "winpthreads"]:
+        shipped.setdefault(package_prefix + name, []).append(static_runtime)
+    gcc_runtime = [name for name in shipped if packages[name][0]["%BASE%"] == ["mingw-w64-gcc"]]
+    if not gcc_runtime:
+        raise RuntimeError("Cannot identify the GCC runtime packages accompanying CBA03Apply.exe")
+    for name in gcc_runtime:
+        shipped[name].append(static_runtime)
 
     licenses = dist / "licenses"
     repo = Path(__file__).resolve().parent.parent
@@ -130,8 +149,7 @@ def main():
         folder = Path(temporary)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             list(executor.map(lambda name: download_source(folder, name), sorted(archives)))
-        with urllib.request.urlopen(INNO_SOURCE, timeout=60) as response, (folder / "inno-setup-6.7.4.zip").open("wb") as output:
-            shutil.copyfileobj(response, output)
+        download(INNO_SOURCE, folder / "inno-setup-6.7.4.zip")
         with zipfile.ZipFile(folder / "inno-setup-6.7.4.zip") as inno:
             license_name = next(name for name in inno.namelist() if name.lower().endswith("/license.txt"))
             (licenses / "inno-setup.txt").write_bytes(inno.read(license_name))

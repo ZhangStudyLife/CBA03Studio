@@ -26,13 +26,14 @@ foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
 }
 
 $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
-$variant = if ($GsUsb) { @('/DGsUsb') } else { @() }
 $isccPath = (Get-Command $Iscc -CommandType Application).Source
-if ($GsUsb -and (Get-Item -LiteralPath $isccPath).VersionInfo.FileVersion -notmatch '^6\.7\.4(?:\D|$)') {
-    throw 'Install Inno Setup 6.7.4 to match the release source archive.'
-}
-& $isccPath /Qp "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @variant (Join-Path $PSScriptRoot 'studio.iss')
+[string[]]$compilerOptions = if ($GsUsb) { @('/DGsUsb') } else { @('/Qp') }
+& $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss') |
+    Tee-Object -Variable compilerLog
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+if ($GsUsb -and !($compilerLog -match '^Compiler engine version: .*\b6\.7\.4\b')) {
+    throw 'The package was not built by the Inno Setup 6.7.4 compiler engine.'
+}
 $stem = "$releaseName-v$version-windows-x64"
 Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName
 if ($GsUsb) {

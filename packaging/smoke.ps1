@@ -28,8 +28,11 @@ function Invoke-CheckedProcess($File, $Arguments, $Expected = 0) {
 
 function Check-Metadata($File) {
     $metadata = (Get-Item -LiteralPath $File).VersionInfo
-    if ($metadata.ProductName -cne 'CBA03 Studio' -or $metadata.ProductVersion -cne $version) {
-        throw "Unexpected product name or version in $File."
+    # Inno Setup pads these strings to the size reserved in its loader resource.
+    $productName = ([string]$metadata.ProductName).TrimEnd()
+    $productVersion = ([string]$metadata.ProductVersion).TrimEnd()
+    if ($productName -cne 'CBA03 Studio' -or $productVersion -cne $version) {
+        throw "Unexpected metadata in ${File}: product '$productName', version '$productVersion'."
     }
     if ($Signed) {
         $auth = Get-AuthenticodeSignature -LiteralPath $File

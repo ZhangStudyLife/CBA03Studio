@@ -64,13 +64,32 @@ jobs:
           if (!$project.Count) { throw 'No project C++ translation units found.' }
           ConvertTo-Json -InputObject $project -Depth 6 | Set-Content build/gsusb-cmake/first-party.json
           cppcheck --project=build/gsusb-cmake/first-party.json --error-exitcode=1
+      - name: Install the pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'cba03-inno'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          curl.exe --fail --silent --show-error --location --retry 2 --output $installer https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $expected = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne $expected) { throw 'Invalid Inno Setup SHA-256.' }
+          $installFlags = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /DIR="' + $target + '"'
+          $process = Start-Process -FilePath $installer -ArgumentList $installFlags -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode) { throw "Inno Setup installation exited with $($process.ExitCode)" }
+          $iscc = Join-Path $target 'ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler missing at $iscc" }
+          "CBA03_ISCC=$iscc" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v6
+        id: license-python
+        with:
+          python-version: '3.14'
       - name: Collect license notices and corresponding source
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
-          python packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
+          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
       - uses: actions/upload-artifact@v6
         id: payload
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true'
@@ -106,12 +125,7 @@ jobs:
               Copy-Item -LiteralPath "signed-application/$file" -Destination dist -ErrorAction Stop
             }
           }
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc) -or (Get-Item $iscc).VersionInfo.FileVersion -notmatch '^6\.7\.4(?:\D|$)') {
-            choco install innosetup --version=6.7.4 --allow-downgrade --force -y --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          ./packaging/package.ps1 -GsUsb -Dist dist -Iscc $iscc
+          ./packaging/package.ps1 -GsUsb -Dist dist -Iscc $env:CBA03_ISCC
       - uses: actions/upload-artifact@v6
         id: installer
         if: steps.payload.outputs.artifact-id != ''
