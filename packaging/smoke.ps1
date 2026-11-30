@@ -1,12 +1,16 @@
 param(
     [Parameter(Mandatory)][string]$Artifacts,
-    [switch]$Signed
+    [switch]$Signed,
+    [switch]$Factory,
+    [string]$OtherSetup
 )
 $ErrorActionPreference = 'Stop'
 $version = (Get-Content -Raw (Join-Path $PSScriptRoot '../VERSION')).Trim()
-$stem = "CBA03Studio-gsusb-v$version-windows-x64"
+$channel = if ($Factory) { "CBA03Studio" } else { "CBA03Studio-gsusb" }
+$stem = "$channel-v$version-windows-x64"
 $setup = (Resolve-Path -LiteralPath (Join-Path $Artifacts "$stem.exe")).Path
-$zip = (Resolve-Path -LiteralPath (Join-Path $Artifacts "$stem-portable.zip")).Path
+if (!$Factory) { $zip = (Resolve-Path -LiteralPath (Join-Path $Artifacts "$stem-portable.zip")).Path }
+if ($OtherSetup) { $OtherSetup = (Resolve-Path -LiteralPath $OtherSetup).Path }
 $root = New-Item -ItemType Directory (Join-Path $env:TEMP ('cba03-smoke-' + [guid]::NewGuid()))
 $originalPath = $env:Path
 
@@ -47,13 +51,31 @@ function Test-Payload($Path) {
     foreach ($file in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
         Check-Metadata (Join-Path $Path $file)
     }
-    foreach ($file in 'LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/gsusb-canfd.txt','licenses/inno-setup.txt','platforms/qwindows.dll','libusb-1.0.dll','qt.conf') {
+    $required = @('studio-channel.txt','platforms/qwindows.dll','libusb-1.0.dll','qt.conf')
+    if (!$Factory) {
+        $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/gsusb-canfd.txt','licenses/inno-setup.txt')
+    }
+    foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $Path $file) -PathType Leaf)) { throw "$Path is missing $file." }
     }
-    if (Test-Path -LiteralPath (Join-Path $Path 'libdm_device.dll')) { throw 'Unexpected Damiao runtime.' }
+    if ((Get-Content -LiteralPath (Join-Path $Path 'studio-channel.txt') -Raw).Trim() -cne $channel) {
+        throw 'Wrong installed channel.'
+    }
+    if ((Test-Path -LiteralPath (Join-Path $Path 'libdm_device.dll')) -ne [bool]$Factory) {
+        throw 'Unexpected Damiao runtime state.'
+    }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Studio.exe') '--self-test -platform windows'
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Link.exe') $null 2
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Apply.exe') $null 2
+}
+
+function Test-CrossChannel($Installer, $Directory, $InstallFlags) {
+    $app = Join-Path $Directory 'CBA03Studio.exe'
+    $before = (Get-FileHash -LiteralPath $app).Hash
+    Invoke-CheckedProcess $Installer "$InstallFlags /DIR=""$Directory""" 7
+    if ((Get-FileHash -LiteralPath $app).Hash -cne $before) {
+        throw 'Cross-channel install modified the application.'
+    }
 }
 
 $install = Join-Path $root.FullName 'Install Folder'
@@ -66,10 +88,47 @@ try {
     Test-Payload $install
     if (!(Test-Path -LiteralPath (Join-Path $install 'unins000.exe'))) { throw 'Installed copy has no uninstaller.' }
 
-    Expand-Archive -LiteralPath $zip -DestinationPath $portable
+    if ($OtherSetup) { Test-CrossChannel $OtherSetup $install $flags }
+    Remove-Item -LiteralPath (Join-Path $install 'CBA03Apply.exe')
+    Invoke-CheckedProcess $setup "$flags /DIR=""$install"""
+    Test-Payload $install
+
+    $portableFlags = "$flags /PORTABLE=1"
+    if ($Factory) {
+        Invoke-CheckedProcess $setup "$portableFlags /DIR=""$portable"""
+    } else {
+        Expand-Archive -LiteralPath $zip -DestinationPath $portable
+    }
     Test-Payload $portable
-    Remove-Item -LiteralPath (Join-Path $portable 'CBA03Studio.exe')
-    Invoke-CheckedProcess $setup "$flags /PORTABLE=1 /DIR=""$portable"""
+    # Emulate pre-marker copies while keeping their application and runtime in place.
+    Remove-Item -LiteralPath (Join-Path $portable 'studio-channel.txt')
+    if ($OtherSetup) {
+        Test-CrossChannel $OtherSetup $portable $portableFlags
+        $otherDir = Join-Path $root.FullName 'Other Channel'
+        Invoke-CheckedProcess $OtherSetup "$portableFlags /DIR=""$otherDir"""
+        Test-CrossChannel $setup $otherDir $portableFlags
+
+        # Keep the opposite installation marker and use an inert process as the restart target.
+        $otherApp = Join-Path $otherDir 'CBA03Studio.exe'
+        $apply = Join-Path $portable 'CBA03Apply.exe'
+        Copy-Item -LiteralPath $apply -Destination $otherApp -Force
+        $renamedSetup = Join-Path $root.FullName "$stem.exe"
+        Copy-Item -LiteralPath $OtherSetup -Destination $renamedSetup
+        $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$otherApp"" ""$renamedSetup""" 4
+    }
+    Remove-Item -LiteralPath (Join-Path $portable 'CBA03Apply.exe')
+    $apply = Join-Path $install 'CBA03Apply.exe'
+    $app = Join-Path $portable 'CBA03Studio.exe'
+    $staged = Join-Path $root.FullName "$stem-update.exe"
+    Copy-Item -LiteralPath $setup -Destination $staged
+    $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
+    try {
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$app"" ""$staged"""
+    } finally {
+        Get-Process CBA03Studio -ErrorAction SilentlyContinue |
+            Where-Object Path -eq $app | Stop-Process
+    }
     Test-Payload $portable
     if (Test-Path -LiteralPath (Join-Path $portable 'unins000.exe')) { throw 'Portable update registered an uninstaller.' }
 } finally {
@@ -79,4 +138,5 @@ try {
         Invoke-CheckedProcess $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     }
 }
-Write-Output "Windows install, portable launch and portable update verified for v$version."
+Write-Output "Windows install and portable in-place updates verified for $channel v$version."
+if ($OtherSetup) { Write-Output 'Both installers rejected the other channel; the updater also rejected a renamed opposite installer.' }

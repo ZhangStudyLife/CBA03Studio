@@ -23,6 +23,18 @@ int main() {
         } catch (const std::exception &) {
         }
     }
+    auto other = file;
+    const QString opposite = QStringLiteral(STUDIO_RELEASE_NAME) == "CBA03Studio"
+                                 ? "CBA03Studio-gsusb-v1.10.0-windows-x64.exe"
+                                 : "CBA03Studio-v1.10.0-windows-x64.exe";
+    other["name"] = opposite;
+    other["browser_download_url"] = "https://github.com/" STUDIO_REPOSITORY "/releases/download/v1.10.0/" + opposite;
+    meta["assets"] = QJsonArray{other};
+    try {
+        studioRelease(meta, "1.0.0");
+        return 4;
+    } catch (const std::exception &) {
+    }
     meta["assets"] = QJsonArray{file};
     meta["prerelease"] = true;
     try {
