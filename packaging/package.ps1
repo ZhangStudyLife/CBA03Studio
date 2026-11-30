@@ -27,7 +27,7 @@ foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
 
 $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
 $isccPath = (Get-Command $Iscc -CommandType Application).Source
-$compilerOptions = if ($GsUsb) { @('/DGsUsb') } else { @('/Qp') }
+[string[]]$compilerOptions = if ($GsUsb) { @('/DGsUsb') } else { @('/Qp') }
 & $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss') |
     Tee-Object -Variable compilerLog
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
