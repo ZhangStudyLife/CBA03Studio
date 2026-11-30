@@ -13,6 +13,7 @@ class BufferedChannel : public Channel {
     std::condition_variable ready;
     std::deque<Frame> frames;
     std::atomic_bool busError = false;
+    std::atomic_bool counterStatus = false;
 
   protected:
     void enqueue(Frame f) {
@@ -26,12 +27,16 @@ class BufferedChannel : public Channel {
         busError = true;
         ready.notify_one();
     }
-    void clearError() { busError = false; }
+    void reportCounterStatus() { counterStatus = true; }
+    void clearError() {
+        busError = false;
+        counterStatus = false;
+    }
 
   public:
     std::function<void(const Frame &)> observe, observeTx;
     explicit BufferedChannel(std::function<bool()> cancel) : interrupted(std::move(cancel)) {}
-    void pump() {
+    void pump(bool monitoring = false) {
         std::deque<Frame> received;
         {
             std::lock_guard guard(mutex);
@@ -40,7 +45,8 @@ class BufferedChannel : public Channel {
         for (const auto &f : received)
             if (observe)
                 observe(f);
-        require(!busError.exchange(false), "CAN 总线报错");
+        const bool countersReported = counterStatus.exchange(false);
+        require(!busError.exchange(false) && (monitoring || !countersReported), "CAN 总线报错");
     }
     void flush() override {
         std::lock_guard guard(mutex);
@@ -50,7 +56,8 @@ class BufferedChannel : public Channel {
         auto until = Clock::now() + std::chrono::milliseconds(ms);
         while (Clock::now() < until) {
             require(!interrupted(), "操作已中断");
-            require(!busError.exchange(false), "CAN 报错，请检查速率、接线及终端电阻");
+            if (busError.exchange(false))
+                throw CanNoReply("CAN 报错，请检查速率、接线及终端电阻");
             Frame f;
             {
                 std::unique_lock guard(mutex);
@@ -63,9 +70,13 @@ class BufferedChannel : public Channel {
             }
             if (observe)
                 observe(f);
-            if (match(f))
+            if (match(f)) {
+                counterStatus = false;
                 return f;
+            }
         }
+        if (counterStatus.exchange(false))
+            throw CanNoReply("CAN 报错，请检查速率、接线及终端电阻");
         throw CanTimeout();
     }
 };

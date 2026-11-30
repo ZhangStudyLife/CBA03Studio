@@ -19,6 +19,10 @@ if ($GsUsb) {
 foreach ($name in $required) {
     if (!(Test-Path -LiteralPath (Join-Path $distPath $name) -PathType Leaf)) { throw "Missing release file: $name" }
 }
+$channel = Join-Path $distPath 'studio-channel.txt'
+if (!(Test-Path -LiteralPath $channel -PathType Leaf) -or (Get-Content -LiteralPath $channel -Raw).Trim() -cne $releaseName) {
+    throw "The build directory must contain the $releaseName channel marker."
+}
 foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
     if ((Get-Item -LiteralPath (Join-Path $distPath $name)).VersionInfo.ProductVersion -ne $version) {
         throw "$name ProductVersion differs from VERSION."

@@ -32,6 +32,7 @@ VersionInfoVersion={#StudioVersion}.0
 VersionInfoProductVersion={#StudioVersion}
 VersionInfoProductTextVersion={#StudioVersion}
 VersionInfoProductName=CBA03 Studio
+VersionInfoDescription={#DisplayName} Setup
 AppMutex=CBA03Studio.Gui
 SetupMutex=CBA03Studio.Setup
 CloseApplications=no
@@ -48,4 +49,34 @@ Filename: "{app}\CBA03Studio.exe"; Description: "Launch CBA03 Studio"; Flags: no
 function IsPortable: Boolean;
 begin
   Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir, Existing: String;
+  Marker: AnsiString;
+begin
+  Result := '';
+  Dir := AddBackslash(ExpandConstant('{app}'));
+  if FileExists(Dir + 'studio-channel.txt') then
+  begin
+    if not LoadStringFromFile(Dir + 'studio-channel.txt', Marker) then
+    begin
+      Result := 'Cannot read the CBA03 Studio channel in the selected directory.';
+      Exit;
+    end;
+    Existing := Trim(String(Marker));
+  end
+  else if FileExists(Dir + 'CBA03Studio.exe') then
+  begin
+    { Older packages had no marker. Only the factory edition shipped this DLL. }
+    if FileExists(Dir + 'libdm_device.dll') then
+      Existing := 'CBA03Studio'
+    else
+      Existing := 'CBA03Studio-gsusb';
+  end
+  else
+    Exit;
+  if Existing <> '{#ReleaseName}' then
+    Result := 'This directory contains another CBA03 Studio channel. Select a different directory.';
 end;

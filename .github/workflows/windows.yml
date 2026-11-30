@@ -163,6 +163,21 @@ jobs:
             out/CBA03Studio-gsusb-v*-windows-x64-portable.zip
             out/CBA03Studio-gsusb-v*-third-party-source.zip
           if-no-files-found: error
+      - name: Build a factory channel fixture without the SDK
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          $fixture = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'factory-fixture')).FullName
+          $output = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'update-smoke-fixtures')).FullName
+          Set-Content -LiteralPath (Join-Path $fixture 'studio-channel.txt') -Value 'CBA03Studio' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $fixture 'CBA03Studio.exe') -Value 'Test fixture' -Encoding ascii
+          & $env:CBA03_ISCC /Qp "/DStudioVersion=$version" "/DDistPath=$fixture" "/DOutputPath=$output" /Ffactory-channel-fixture ./packaging/studio.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: update-smoke-fixtures
+          path: ${{ runner.temp }}/update-smoke-fixtures/factory-channel-fixture.exe
+          if-no-files-found: error
 
   smoke:
     name: Windows package smoke
@@ -174,11 +189,15 @@ jobs:
         with:
           name: CBA03Studio-windows-x64
           path: out
-      - name: Test installer, portable ZIP and in-place portable update
+      - uses: actions/download-artifact@v8
+        with:
+          name: update-smoke-fixtures
+          path: fixtures
+      - name: Test installer, portable ZIP, in-place update and channel isolation
         shell: pwsh
         env:
           EXPECT_SIGNATURES: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true' }}
-        run: ./packaging/smoke.ps1 -Artifacts out -Signed:($env:EXPECT_SIGNATURES -eq 'true')
+        run: ./packaging/smoke.ps1 -Artifacts out -OtherSetup fixtures/factory-channel-fixture.exe -Signed:($env:EXPECT_SIGNATURES -eq 'true')
 
   release:
     name: Prepare gs_usb prerelease draft
