@@ -90,7 +90,7 @@ jobs:
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
           & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         id: payload
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true'
         with:
@@ -126,7 +126,7 @@ jobs:
             }
           }
           ./packaging/package.ps1 -GsUsb -Dist dist -Iscc $env:CBA03_ISCC
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         id: installer
         if: steps.payload.outputs.artifact-id != ''
         with:
@@ -154,7 +154,7 @@ jobs:
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
           Copy-Item -LiteralPath "signed-installer/CBA03Studio-gsusb-v$version-windows-x64.exe" -Destination out -ErrorAction Stop
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: CBA03Studio-windows-x64
           compression-level: 0
@@ -173,7 +173,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $fixture 'CBA03Studio.exe') -Value 'Test fixture' -Encoding ascii
           & $env:CBA03_ISCC /Qp "/DStudioVersion=$version" "/DDistPath=$fixture" "/DOutputPath=$output" /Ffactory-channel-fixture ./packaging/studio.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: update-smoke-fixtures
           path: ${{ runner.temp }}/update-smoke-fixtures/factory-channel-fixture.exe
