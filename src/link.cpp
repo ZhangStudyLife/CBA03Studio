@@ -1,4 +1,6 @@
 #include "buffered_channel.h"
+#include "can_rates.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -101,13 +103,25 @@ class Damiao final : public BufferedChannel {
                 bool(raw->head.ext), bool(raw->head.canfd)};
         instance->enqueue(std::move(f));
     }
-    static void err(dmcan_device_handle *, usb_rx_frame_t *) { instance->reportError(); }
+    static void err(dmcan_device_handle *, usb_rx_frame_t *raw) {
+        if (raw->head.channel != 0)
+            return;
+        // The single-channel adapter also reports counter updates alongside successful replies.
+        if (raw->head.can_id == 0x01ffffff && raw->head.dlc == 8 &&
+            std::all_of(raw->payload, raw->payload + 6, [](quint8 byte) { return byte == 0; })) {
+            instance->reportCounterStatus();
+            return;
+        }
+        instance->reportError();
+    }
 
   public:
     using BufferedChannel::BufferedChannel;
-    dmcan_channel_can_info_t original{};
+    dmcan_channel_can_info_t original{}, currentConfig{};
+    dmcan_ch_can_config_t originalTiming{};
+    bool restoreRawTiming = false;
     bool changed = false;
-    void open(int nominal, int data) {
+    int open(int nominal, int data, bool detectApp = false, int savedRate = 0) {
         instance = this;
         dmcan_context_create(&context);
         require(context && dmcan_find_devices_with_type(context, USB2CANFD) == 1,
@@ -118,24 +132,35 @@ class Damiao final : public BufferedChannel {
         dmcan_device_hook_recv_callback(device, rx);
         dmcan_device_hook_sent_callback(device, [](dmcan_device_handle *, usb_rx_frame_t *) {});
         dmcan_device_hook_err_callback(device, err);
+        require(dmcan_device_get_channel_baudrate(device, 0, &original), "无法读取达妙模块速率");
+        if (original.can_baudrate == 0)
+            restoreRawTiming = dmcan_device_get_channel_baudrate_details(device, 0, &originalTiming);
+        if (detectApp) {
+            const int adapterRate = original.canfd ? int(original.canfd_baudrate) : int(original.can_baudrate);
+            const int rate = appListenRate(data ? data : nominal, savedRate, adapterRate);
+            data = rate > 1000000 ? rate : 0;
+            nominal = data ? 1000000 : rate;
+        }
+        configure(original, nominal, data);
         require(dmcan_device_enable_channel(device, 0), "开启 CAN 通道失败");
         enabled = true;
-        require(dmcan_device_get_channel_baudrate(device, 0, &original), "无法读取达妙模块速率");
-        configure(original, nominal, data);
+        return data ? data : nominal;
     }
     void configure(dmcan_channel_can_info_t info, int nominal, int data) {
+        currentConfig = info;
         if (info.can_baudrate == quint32(nominal) && info.canfd == bool(data) &&
-            (!data || info.canfd_baudrate == quint32(data)))
+            (!data || (info.canfd_baudrate == quint32(data) && info.can_sp == .8f && info.canfd_sp == .75f)))
             return;
         auto previous = info.can_baudrate;
         info.channel = 0;
         info.canfd = data != 0;
         info.can_baudrate = nominal;
         info.canfd_baudrate = data ? data : 2000000;
-        info.can_sp = .75f;
+        info.can_sp = data ? .8f : .75f;
         info.canfd_sp = .75f;
         require(dmcan_device_set_channel_baudrate(device, 0, info),
                 QString("达妙模块拒绝 %1 bit/s，适配器报告原速率为 %2").arg(nominal).arg(previous));
+        currentConfig = info;
         changed = true;
         clearError();
     }
@@ -144,11 +169,19 @@ class Damiao final : public BufferedChannel {
         require(dmcan_device_get_channel_baudrate(device, 0, &info), "读取适配器当前速率失败");
         configure(info, nominal, data);
     }
+    void retainSpeed() {
+        original = currentConfig;
+        restoreRawTiming = changed = false;
+    }
     void shutdown() {
-        if (changed)
-            dmcan_device_set_channel_baudrate(device, 0, original);
         if (enabled)
             dmcan_device_disable_channel(device, 0);
+        if (changed) {
+            if (restoreRawTiming)
+                dmcan_device_set_channel_baudrate_details(device, 0, originalTiming);
+            else
+                dmcan_device_set_channel_baudrate(device, 0, original);
+        }
         if (context)
             dmcan_context_destroy(context);
     }
@@ -255,7 +288,7 @@ class Session {
     }
     void poll() {
         static constexpr int types[] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x47};
-        bus.pump();
+        bus.pump(!driving && !ownsMotor);
         auto now = Clock::now();
         for (int type : types) {
             if (ended || interruptWait)
@@ -397,9 +430,11 @@ class Session {
         if (!boot)
             proto.send(emergency ? 0 : 3, emergency ? 0xc0 : 0x63, QByteArray(8, 0), 0, emergency ? 255 : proto.node);
     }
-    void connectMotor() {
-        bus.flush();
-        auto b = proto.query(0x46).data;
+    void connectMotor(QByteArray b = {}) {
+        if (b.isEmpty()) {
+            bus.flush();
+            b = proto.query(0x46).data;
+        }
         require(b.size() >= 8, "版本回包长度无效");
         proto.firmware = u32(QByteArrayView(b).sliced(4));
         output("version", {{"hw", version(u32(b))}, {"fw", version(u32(QByteArrayView(b).sliced(4)))}});
@@ -575,17 +610,44 @@ class Session {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     auto args = app.arguments();
-    if (args.size() != 5)
+    if (args.size() < 5)
+        return 2;
+    const bool autoLegacy = args[4] == "auto-legacy";
+    const bool automatic = autoLegacy || args[4] == "auto-app";
+    if (args.size() != 5 && !(automatic && args.size() == 6))
         return 2;
     int node = args[1].toInt(), arb = args[2].toInt(), data = args[3].toInt();
+    const auto rates = connectionRates(data ? data : arb, args.value(5).toInt(), autoLegacy);
+    if (automatic) {
+        data = rates.first() > 1000000 ? rates.first() : 0;
+        arb = data ? 1000000 : rates.first();
+    }
     bool recovery = args[4] == "boot";
     auto bus = new StudioChannel([] { return ended || interruptWait; });
     auto session = new Session(*bus, node, data > 0);
     int rc = 0;
     std::thread(readCommands).detach();
     try {
-        bus->open(arb, data);
-        if (args[4] == "scan") {
+        int activeRate = bus->open(arb, data, args[4] == "auto-app", args.value(5).toInt());
+        if (automatic) {
+            auto found = detectRate(session->proto, rates, activeRate, autoLegacy, [&](int rate, bool listen) {
+                require(!ended && !interruptWait, "操作已中断");
+                output("rateAttempt", {{"rate", rate}, {"listen", listen}});
+            });
+            data = found.rate > 1000000 ? found.rate : 0;
+            arb = data ? 1000000 : found.rate;
+            output("rateDetected", {{"rate", found.rate}});
+            if (autoLegacy) {
+                session->legacy = true;
+                session->legacyPoll();
+                output("legacyready");
+            } else {
+                session->connectMotor(found.reply);
+            }
+#ifndef STUDIO_GS_USB
+            bus->retainSpeed();
+#endif
+        } else if (args[4] == "scan") {
             QSet<int> nodes;
             bus->observe = [&](const Frame &f) {
                 auto id = int((f.id >> 2) & 255);
@@ -594,7 +656,7 @@ int main(int argc, char **argv) {
             };
             auto until = Clock::now() + 1500ms;
             while (Clock::now() < until && !ended && !interruptWait) {
-                bus->pump();
+                bus->pump(true);
                 std::this_thread::sleep_for(10ms);
             }
             auto sorted = nodes.values();

@@ -1,4 +1,5 @@
 #include "window.h"
+#include "can_rates.h"
 #include "version.h"
 #include <algorithm>
 #include <cmath>
@@ -88,12 +89,16 @@ Window::Window(bool selfTest) {
     protocolBox->addItems({"CyberBeast · 扩展帧", "旧协议 · 标准帧"});
     connection->addWidget(protocolBox);
     speedBox = new QComboBox;
-    for (int rate : {1000000, 500000, 250000, 200000, 125000, 100000, 62500, 50000}) {
+    for (int rate : classicRates) {
         auto label = rate == 1000000 ? QString("1 Mbit/s") : QString("%1 kbit/s").arg(rate / 1000.);
         speedBox->addItem("Classic · " + label, rate);
     }
-    for (int rate : {2000000, 4000000, 5000000})
+    for (int rate : fdRates)
         speedBox->addItem(QString("FD · 1M / %1M").arg(rate / 1000000), rate);
+    const int savedSpeed = speedBox->findData(QSettings().value("connection/cyberbeastRate", 1000000).toInt());
+    if (savedSpeed >= 0)
+        speedBox->setCurrentIndex(savedSpeed);
+    speedBox->setToolTip("连接时自动检测速率；可按需指定优先尝试的速率");
     connection->addWidget(speedBox);
     scan = button("查找节点", connection, [this] { connectDevice(false, true); });
     link = button("连接电机", connection, [this] {
@@ -190,7 +195,12 @@ Window::Window(bool selfTest) {
         clearLive();
         refresh();
     });
-    connect(protocolBox, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+    connect(protocolBox, &QComboBox::currentIndexChanged, this, [this](int index) {
+        const auto key = index == 1 ? "connection/legacyRate" : "connection/cyberbeastRate";
+        const int saved = speedBox->findData(QSettings().value(key, 1000000).toInt());
+        speedBox->setCurrentIndex(saved >= 0 ? saved : 0);
+        refresh();
+    });
     connect(modeBox, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
     refresh();
 }
@@ -603,10 +613,6 @@ void Window::clearLive() {
 void Window::connectDevice(bool boot, bool scanOnly) {
     fatalReported = false;
     legacy = !boot && protocolBox->currentIndex() == 1;
-    if (legacy && speedBox->currentData().toInt() > 1000000) {
-        log("旧协议使用 Classic CAN，请选择经典 CAN 速率");
-        return;
-    }
     clearLive();
     incoming.clear();
     closing = false;
@@ -617,15 +623,15 @@ void Window::connectDevice(bool boot, bool scanOnly) {
     int rate = speedBox->currentData().toInt();
     int data = rate > 1000000 ? rate : 0;
     worker.setProgram(QCoreApplication::applicationDirPath() + "/CBA03Link.exe");
-    worker.setArguments({QString::number(node->value()),
-                         QString::number(boot   ? 500000
-                                         : data ? 1000000
-                                                : rate),
-                         QString::number(boot ? 0 : data),
-                         scanOnly ? "scan"
-                         : boot   ? "boot"
-                         : legacy ? "legacy"
-                                  : "app"});
+    QStringList args{QString::number(node->value()), QString::number(boot ? 500000 : (data ? 1000000 : rate)),
+                     QString::number(boot ? 0 : data),
+                     scanOnly ? "scan"
+                     : boot   ? "boot"
+                     : legacy ? "auto-legacy"
+                              : "auto-app"};
+    if (!scanOnly && !boot)
+        args.append(QSettings().value(legacy ? "connection/legacyRate" : "connection/cyberbeastRate").toString());
+    worker.setArguments(args);
     worker.start();
     refresh();
     log(scanOnly ? "正在监听节点心跳…" : boot ? "打开引导通道，等待选择固件" : "正在读取实机版本及端点表…");
@@ -729,12 +735,25 @@ void Window::showEndpoints(QJsonArray list) {
 }
 void Window::handle(QJsonObject o) {
     auto e = o["event"].toString();
-    if (e == "version") {
+    if (e == "rateAttempt" || e == "rateDetected") {
+        const int index = speedBox->findData(o["rate"].toInt());
+        if (index >= 0) {
+            if (e == "rateDetected") {
+                speedBox->setCurrentIndex(index);
+                log("已确认节点速率：" + speedBox->itemText(index));
+            } else {
+                status->setText("正在检测速率…");
+                notice->setText((o["listen"].toBool() ? QString("正在监听 ") : QString("正在查询 ")) +
+                                speedBox->itemText(index));
+            }
+        }
+    } else if (e == "version") {
         unknownMitRange = QVersionNumber::fromString(o["fw"].toString()) > QVersionNumber(1, 0, 6);
         mitRange->setCurrentIndex(0);
         mitRange->setVisible(unknownMitRange && modeBox->currentIndex() == 0);
         version->setText(QString("HW %1     FW %2").arg(o["hw"].toString(), o["fw"].toString()));
     } else if (e == "legacyready") {
+        QSettings().setValue("connection/legacyRate", speedBox->currentData());
         ready = true;
         busy = false;
         status->setText("旧协议已连接");
@@ -743,6 +762,7 @@ void Window::handle(QJsonObject o) {
         if (trace->isChecked())
             send({{"op", "trace"}, {"enabled", true}}, false);
     } else if (e == "ready") {
+        QSettings().setValue("connection/cyberbeastRate", speedBox->currentData());
         showEndpoints(o["endpoints"].toArray());
         ready = true;
         busy = false;
