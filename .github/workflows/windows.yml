@@ -79,7 +79,7 @@ jobs:
           $iscc = Join-Path $target 'ISCC.exe'
           if (!(Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler missing at $iscc" }
           "CBA03_ISCC=$iscc" >> $env:GITHUB_ENV
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         id: license-python
         with:
           python-version: '3.14'
