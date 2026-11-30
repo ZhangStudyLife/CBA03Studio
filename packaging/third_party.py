@@ -22,6 +22,8 @@ md4c pcre2 qt6-base qt6-svg winpthreads zlib zstd
 def package_data(path):
     values = {}
     for field in path.read_text(encoding="utf-8").strip().split("\n\n"):
+        if not field.strip():
+            continue
         key, *entries = field.splitlines()
         values[key] = entries
     return values
