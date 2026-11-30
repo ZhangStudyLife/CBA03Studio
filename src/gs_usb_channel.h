@@ -1,5 +1,6 @@
 #pragma once
 #include "buffered_channel.h"
+#include "can_rates.h"
 #include <canfd/device.hpp>
 #include <chrono>
 #include <thread>
@@ -11,11 +12,14 @@ class GsUsbChannel final : public BufferedChannel {
 
   public:
     using BufferedChannel::BufferedChannel;
-    void open(int nominal, int data) {
+    int open(int nominal, int data, bool detectApp = false, int savedRate = 0) {
         const auto devices = canfd::scanAdapters(0x1d50, 0x606f);
         require(devices.size() == 1, "请连接一块已切换 gs_usb 固件的单路 USB2CANFD");
         adapter = devices.front();
+        if (detectApp && nominal == 1000000 && !data)
+            data = appListenRate(nominal, savedRate, 0);
         speed(nominal, data);
+        return data ? data : nominal;
     }
     void speed(int nominal, int data) override {
         shutdown();
