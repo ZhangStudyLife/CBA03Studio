@@ -1,0 +1,167 @@
+"""Inventory the exact MSYS2 runtime files and archive their matching source."""
+
+import argparse
+import concurrent.futures
+import filecmp
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+MSYS_SOURCES = "https://repo.msys2.org/mingw/sources/"
+SYSTEM_TOOLS = Path(os.environ["SystemRoot"]) / "System32"
+INNO_SOURCE = "https://github.com/jrsoftware/issrc/archive/refs/tags/is-6_7_4.zip"
+REVIEWED_BASES = set("""
+brotli bzip2 crt double-conversion freetype gcc gettext glib2 graphite2
+harfbuzz headers icu libb2 libffi libiconv libjpeg-turbo libpng libusb
+md4c pcre2 qt6-base qt6-svg winpthreads zlib zstd
+""".split())
+
+
+def package_data(path):
+    values = {}
+    for field in path.read_text(encoding="utf-8").strip().split("\n\n"):
+        if not field.strip():
+            continue
+        key, *entries = field.splitlines()
+        values[key] = entries
+    return values
+
+
+def download(url, target):
+    subprocess.run([str(SYSTEM_TOOLS / "curl.exe"), "--fail", "--silent", "--show-error", "--location",
+                    "--retry", "2", "--retry-all-errors", "--connect-timeout", "15", "--max-time", "120",
+                    "--output", str(target), url], check=True)
+
+
+def download_source(folder, name):
+    archive = folder / name
+    download(MSYS_SOURCES + name, archive)
+    try:
+        with tarfile.open(archive, 'r:zst') as source:
+            contents = source.getnames()
+    except (tarfile.TarError, OSError) as error:
+        raise RuntimeError(f"Cannot read the MSYS2 source archive {name}: {error}") from error
+    if not any(Path(entry).name == "PKGBUILD" for entry in contents):
+        raise RuntimeError(f"Missing MSYS2 build recipe in {name}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", type=Path, required=True)
+    parser.add_argument("--dist", type=Path, required=True)
+    parser.add_argument("--gsusb", type=Path, required=True)
+    parser.add_argument("--sources", type=Path, required=True)
+    args = parser.parse_args()
+    prefix = args.prefix.resolve()
+    root = prefix.parent
+    dist = args.dist.resolve()
+    sources = args.sources.resolve()
+    runtime = {path.relative_to(dist).as_posix(): path for path in dist.rglob("*.dll")}
+    if "libusb-1.0.dll" not in runtime:
+        raise RuntimeError("The gs_usb release requires dynamically linked libusb")
+    wanted = {path.name.lower() for path in runtime.values()}
+    packages = {}
+    owners = {}
+    for files_path in sorted((root / "var/lib/pacman/local").glob("*/files")):
+        is_prefix = files_path.parent.name.startswith(
+            "mingw-w64-" + ("ucrt-" if prefix.name == "ucrt64" else "") + "x86_64-"
+        )
+        if not is_prefix:
+            continue
+        files = package_data(files_path).get("%FILES%", [])
+        info = package_data(files_path.with_name("desc"))
+        name, = info["%NAME%"]
+        packages[name] = (info, files)
+        for file in files:
+            if Path(file).name.lower() in wanted and file.startswith(prefix.name + "/"):
+                owners.setdefault(Path(file).name.lower(), []).append((name, root / file))
+
+    shipped = {}
+    for relative, path in sorted(runtime.items()):
+        matches = {name for name, original in owners.get(path.name.lower(), [])
+                   if original.is_file() and filecmp.cmp(path, original, shallow=False)}
+        if len(matches) != 1:
+            raise RuntimeError(f"Cannot establish exact MSYS2 package ownership of {relative}")
+        shipped.setdefault(matches.pop(), []).append(relative)
+
+    # The standalone updater helper links statically so it can run from a temp
+    # directory. Include its GCC and MinGW-w64 runtime sources and notices too.
+    package_prefix = "mingw-w64-" + ("ucrt-" if prefix.name == "ucrt64" else "") + "x86_64-"
+    static_runtime = "CBA03Apply.exe (toolchain runtime/headers)"
+    for name in ["crt", "headers", "winpthreads"]:
+        shipped.setdefault(package_prefix + name, []).append(static_runtime)
+    gcc_runtime = [name for name in shipped if packages[name][0]["%BASE%"] == ["mingw-w64-gcc"]]
+    if not gcc_runtime:
+        raise RuntimeError("Cannot identify the GCC runtime packages accompanying CBA03Apply.exe")
+    for name in gcc_runtime:
+        shipped[name].append(static_runtime)
+
+    licenses = dist / "licenses"
+    repo = Path(__file__).resolve().parent.parent
+    shutil.copyfile(repo / "LICENSE", dist / "LICENSE")
+    shutil.copyfile(repo / "packaging/RUNTIME-LICENSES.md", licenses / "RUNTIME-LICENSES.md")
+    notes = ["# Third-party components", "", "See licenses/RUNTIME-LICENSES.md for source and relinking instructions.", ""]
+    archives = set()
+    package_lock = []
+    for name, binaries in sorted(shipped.items()):
+        info, files = packages[name]
+        base, = info["%BASE%"]
+        version, = info["%VERSION%"]
+        if base.removeprefix("mingw-w64-") not in REVIEWED_BASES:
+            raise RuntimeError(f"Review redistribution terms for new dependency {base} before publishing")
+        license_files = [file for file in files if '/share/licenses/' in file and not file.endswith('/')]
+        if base == "mingw-w64-icu":
+            license_files.extend(file for file in files if "/share/icu/" in file and file.endswith("/LICENSE"))
+        if not license_files or not info.get("%LICENSE%"):
+            raise RuntimeError(f"Missing license information for {name}")
+        for file in license_files:
+            target = licenses / name / Path(file).relative_to(prefix.name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / file, target)
+
+        archive_name = f"{base}-{version.split(':')[-1]}.src.tar.zst"
+        archives.add(archive_name)
+        package_lock.append(f"{name} {version}")
+        notes.extend([
+            f"## {name} {version}",
+            "",
+            f"- Package licenses: {'; '.join(info['%LICENSE%'])}",
+            f"- Files: {', '.join(binaries)}",
+            f"- MSYS2 source: {MSYS_SOURCES + archive_name}",
+            "",
+        ])
+
+    pin = subprocess.check_output(["git", "-C", str(args.gsusb), "rev-parse", "HEAD"], text=True).strip()
+    notes.extend([
+        "## gsusb-canfd (MIT)", "", f"- Linked into CBA03Link.exe at commit {pin}.",
+        "- License: licenses/gsusb-canfd.txt", "",
+        "## Inno Setup 6.7.4 (installer and uninstaller stubs)", "",
+        f"- Source: {INNO_SOURCE}", "- License: licenses/inno-setup.txt", "",
+    ])
+    (dist / "THIRD_PARTY_LICENSES.md").write_text("\n".join(notes), encoding="utf-8")
+    (licenses / "MSYS2-packages.txt").write_text("\n".join(package_lock) + "\n", encoding="utf-8")
+    sources.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(lambda name: download_source(folder, name), sorted(archives)))
+        download(INNO_SOURCE, folder / "inno-setup-6.7.4.zip")
+        with zipfile.ZipFile(folder / "inno-setup-6.7.4.zip") as inno:
+            license_name = next(name for name in inno.namelist() if name.lower().endswith("/license.txt"))
+            (licenses / "inno-setup.txt").write_bytes(inno.read(license_name))
+        subprocess.run(["git", "-C", str(args.gsusb), "archive", "--format=zip",
+                        "--prefix=gsusb-canfd/", "--output", str(folder / f"gsusb-canfd-{pin}.zip"), pin], check=True)
+        with zipfile.ZipFile(sources, "w") as bundle:
+            for path in sorted(folder.iterdir()):
+                bundle.write(path, path.name)
+            bundle.write(dist / "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_LICENSES.md")
+            bundle.write(licenses / "RUNTIME-LICENSES.md", "RUNTIME-LICENSES.md")
+            bundle.write(licenses / "MSYS2-packages.txt", "MSYS2-packages.txt")
+
+
+if __name__ == "__main__":
+    main()

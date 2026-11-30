@@ -1,8 +1,8 @@
 name: Windows build and release
 on:
   push:
-    branches: [main]
-    tags: ['v*']
+    branches: [main, gs_usb]
+    tags: ['v*', 'gsusb-v*']
   pull_request:
   workflow_dispatch:
 
@@ -10,72 +10,195 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-2022
+  quality:
+    name: C++ format
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Verify release tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
+      - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' | xargs -0 clang-format --dry-run --Werror
+
+  build:
+    name: Windows build and analysis
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        name: Verify release version and channel
         shell: pwsh
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
-          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must match VERSION' }
-      - uses: msys2/setup-msys2@v2
-        id: msys
-        with:
-          msystem: UCRT64
-          update: true
-          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-cmake
-      - name: Fetch pinned Damiao SDK
-        shell: pwsh
-        timeout-minutes: 3
-        run: |
-          $sdk = Join-Path $env:RUNNER_TEMP 'DM_DeviceSDK'
-          git init -q $sdk
-          git -C $sdk fetch -q --depth 1 https://gitee.com/kit-miao/dm-device-sdk.git 8fb973a53f725800b3fcdbbd659b20ca005e452a
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C $sdk checkout -q --detach FETCH_HEAD
+          "version=$version" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -ne 'tag') { return }
+          if ($env:GITHUB_REF_NAME -like 'v*') {
+            throw 'Stable Damiao releases are on hold pending SDK redistribution permission.'
+          }
+          if ($env:GITHUB_REF_NAME -cne "gsusb-v$version") { throw 'gs_usb tag must match VERSION' }
+          git merge-base --is-ancestor HEAD origin/gs_usb
+          if ($LASTEXITCODE) { throw 'Preview tag must point to a commit on gs_usb' }
+          if ($version -ne '1.1.0' -and $env:SIGNPATH_ENABLED -ne 'true') {
+            throw 'Production signing must be enabled after the initial gs_usb preview.'
+          }
+      - uses: ./.github/actions/ucrt64
+        id: toolchain
       - name: Build and test
         shell: pwsh
         env:
-          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: ./build.ps1 -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot (Join-Path $env:RUNNER_TEMP 'DM_DeviceSDK')
-      - name: Package installer
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+        run: ./build.ps1 -GsUsb -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -Dist dist
+      - name: Check first-party C++ with cppcheck
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --version=6.7.4 -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = $PWD.Path.Replace('\','/')
+          $project = @(Get-Content build/gsusb-cmake/compile_commands.json -Raw | ConvertFrom-Json |
+              Where-Object { $_.file.Replace('\','/') -like "$root/src/*.cpp" -or
+                             $_.file.Replace('\','/') -like "$root/tests/*.cpp" })
+          if (!$project.Count) { throw 'No project C++ translation units found.' }
+          ConvertTo-Json -InputObject $project -Depth 6 | Set-Content build/gsusb-cmake/first-party.json
+          cppcheck --project=build/gsusb-cmake/first-party.json --error-exitcode=1
+      - name: Install the pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'cba03-inno'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          curl.exe --fail --silent --show-error --location --retry 2 --output $installer https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $expected = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne $expected) { throw 'Invalid Inno Setup SHA-256.' }
+          $installFlags = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /DIR="' + $target + '"'
+          $process = Start-Process -FilePath $installer -ArgumentList $installFlags -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode) { throw "Inno Setup installation exited with $($process.ExitCode)" }
+          $iscc = Join-Path $target 'ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) { throw "Inno Setup compiler missing at $iscc" }
+          "CBA03_ISCC=$iscc" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v6
+        id: license-python
+        with:
+          python-version: '3.14'
+      - name: Collect license notices and corresponding source
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
+      - uses: actions/upload-artifact@v6
+        id: payload
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true'
+        with:
+          name: unsigned-application
+          path: |
+            dist/CBA03Studio.exe
+            dist/CBA03Link.exe
+            dist/CBA03Apply.exe
+          if-no-files-found: error
+      - name: Sign the three first-party executables
+        if: steps.payload.outputs.artifact-id != ''
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cba03studio
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-application
+          github-artifact-id: ${{ steps.payload.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed-application
+      - name: Package installer and portable ZIP
+        shell: pwsh
+        env:
+          SIGNED_PAYLOAD: ${{ steps.payload.outputs.artifact-id }}
+        run: |
+          if ($env:SIGNED_PAYLOAD) {
+            foreach ($file in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
+              Copy-Item -LiteralPath "signed-application/$file" -Destination dist -ErrorAction Stop
+            }
           }
-          ./packaging/package.ps1 -Iscc $iscc
+          ./packaging/package.ps1 -GsUsb -Dist dist -Iscc $env:CBA03_ISCC
+      - uses: actions/upload-artifact@v6
+        id: installer
+        if: steps.payload.outputs.artifact-id != ''
+        with:
+          name: unsigned-installer
+          path: out/CBA03Studio-gsusb-v*-windows-x64.exe
+          if-no-files-found: error
+      - name: Sign the final installer
+        if: steps.installer.outputs.artifact-id != ''
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cba03studio
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed-installer
+      - name: Use the signed installer
+        if: steps.installer.outputs.artifact-id != ''
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          Copy-Item -LiteralPath "signed-installer/CBA03Studio-gsusb-v$version-windows-x64.exe" -Destination out -ErrorAction Stop
       - uses: actions/upload-artifact@v6
         with:
           name: CBA03Studio-windows-x64
-          path: out/CBA03Studio-v*-windows-x64.exe
+          compression-level: 0
+          path: |
+            out/CBA03Studio-gsusb-v*-windows-x64.exe
+            out/CBA03Studio-gsusb-v*-windows-x64-portable.zip
+            out/CBA03Studio-gsusb-v*-third-party-source.zip
           if-no-files-found: error
 
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  smoke:
+    name: Windows package smoke
     needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    runs-on: windows-2022
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         with:
           name: CBA03Studio-windows-x64
-      - name: Publish stable release
+          path: out
+      - name: Test installer, portable ZIP and in-place portable update
+        shell: pwsh
+        env:
+          EXPECT_SIGNATURES: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true' }}
+        run: ./packaging/smoke.ps1 -Artifacts out -Signed:($env:EXPECT_SIGNATURES -eq 'true')
+
+  release:
+    name: Prepare gs_usb prerelease draft
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v')
+    needs: [quality, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: CBA03Studio-windows-x64
+          path: out
+      - name: Upload and verify draft assets
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: |
-          set -eu
-          file="CBA03Studio-$TAG-windows-x64.exe"
-          sha=$(sha256sum "$file" | cut -d ' ' -f1)
-          bytes=$(stat -c %s "$file")
-          jq -n --arg tag "$TAG" --arg name "$file" --arg sha "sha256:$sha" --argjson size "$bytes" \
-            --arg url "https://github.com/$REPO/releases/download/$TAG/$file" \
-            '{tag_name:$tag,draft:false,prerelease:false,assets:[{name:$name,state:"uploaded",size:$size,digest:$sha,browser_download_url:$url}]}' > CBA03Studio-update.json
-          gh release create "$TAG" "$file" CBA03Studio-update.json --repo "$REPO" --verify-tag --latest --title "CBA03 Studio $TAG" --generate-notes
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: bash packaging/publish.sh

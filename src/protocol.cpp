@@ -3,8 +3,8 @@
 #include <cmath>
 #include <limits>
 void Protocol::send(int pri, int type, QByteArray data, int sequence, int dest) {
-    quint32 id = (quint32(pri) << 26) | (quint32(type) << 18) | (quint32(dest < 0 ? node : dest) << 10) |
-                 (254u << 2) | (sequence & 3);
+    quint32 id = (quint32(pri) << 26) | (quint32(type) << 18) | (quint32(dest < 0 ? node : dest) << 10) | (254u << 2) |
+                 (sequence & 3);
     bus.send({id, data, true, fd});
 }
 Frame Protocol::receive(int type, int sequence, int timeout) {
@@ -114,8 +114,7 @@ QByteArray encodeValue(QString t, QString v) {
         require(ok && !v.startsWith('-') && (n == 8 || bits < (1ULL << (n * 8))), "无符号整数越界");
     } else {
         qint64 val = v.toLongLong(&ok, 0);
-        require(ok && (n == 8 || (val >= -(1LL << (n * 8 - 1)) && val < (1LL << (n * 8 - 1)))),
-                "有符号整数越界");
+        require(ok && (n == 8 || (val >= -(1LL << (n * 8 - 1)) && val < (1LL << (n * 8 - 1)))), "有符号整数越界");
         bits = quint64(val);
     }
     QByteArray b(8, 0);
@@ -202,8 +201,7 @@ void Protocol::action(const QString &name) {
     auto id = be16(o["id"].toInt());
     send(4, 0x20, QByteArray(1, 0) + id + QByteArray(5, 0), seq);
     // Reboot and bootloader transitions can remove the responding node immediately.
-    if (name.contains("reboot") || name.contains("bootloader") || name.contains("dfu") ||
-        name.contains("reset_config"))
+    if (name.contains("reboot") || name.contains("bootloader") || name.contains("dfu") || name.contains("reset_config"))
         return;
     auto ack = receive(0x20, seq).data;
     require(ack.size() >= 4 && ack.mid(1, 2) == id, "动作应答不匹配");
@@ -219,8 +217,7 @@ void Protocol::loadLimits() {
         limits["tau"] = limits["i_max"] * gear * limits["kt"];
 }
 QByteArray Protocol::control(int mode, const QJsonObject &v) {
-    double p = v["p"].toDouble(), velocity = v["v"].toDouble(), kp = v["kp"].toDouble(),
-           kd = v["kd"].toDouble();
+    double p = v["p"].toDouble(), velocity = v["v"].toDouble(), kp = v["kp"].toDouble(), kd = v["kd"].toDouble();
     double torque = v["tau"].toDouble(), current = v["i"].toDouble(), rpm = v["rpm"].toDouble();
     require(gear > 0, "实机减速比无效");
     if (mode == 1 || mode == 2)

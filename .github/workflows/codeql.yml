@@ -1,0 +1,37 @@
+name: CodeQL
+on:
+  push:
+    branches: [main, gs_usb]
+  pull_request:
+  schedule:
+    - cron: '20 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL C++
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/ucrt64
+        id: toolchain
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+      - name: Build the gs_usb release targets
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+        run: |
+          $bin = Join-Path $env:MSYS_ROOT 'ucrt64/bin'
+          cmake -S . -B build/codeql -G Ninja "-DCMAKE_CXX_COMPILER=$bin/g++.exe" "-DCMAKE_PREFIX_PATH=$env:MSYS_ROOT/ucrt64" -DCMAKE_BUILD_TYPE=Release -DSTUDIO_GS_USB=ON -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/codeql --parallel 4
+      - uses: github/codeql-action/analyze@v4

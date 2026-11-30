@@ -1,0 +1,50 @@
+name: Configure MSYS2 UCRT64
+description: Cache a weekly toolchain for checks and install a fresh one for tags
+outputs:
+  location:
+    description: MSYS2 installation directory
+    value: ${{ steps.location.outputs.path }}/msys64
+runs:
+  using: composite
+  steps:
+    - id: location
+      shell: pwsh
+      run: |
+        $week = [Globalization.ISOWeek]::GetWeekOfYear([DateTime]::UtcNow)
+        $year = [Globalization.ISOWeek]::GetYear([DateTime]::UtcNow)
+        "week=$year-$week" >> $env:GITHUB_OUTPUT
+        "path=$env:RUNNER_TEMP/cba03-msys2" >> $env:GITHUB_OUTPUT
+    - uses: actions/cache/restore@v5
+      id: cache
+      if: github.ref_type != 'tag'
+      with:
+        path: ${{ steps.location.outputs.path }}
+        key: cba03-msys2-windows-2022-${{ runner.arch }}-ucrt64-${{ steps.location.outputs.week }}-${{ hashFiles('.github/actions/ucrt64/action.yml') }}
+    - uses: msys2/setup-msys2@v2
+      if: steps.cache.outputs.cache-hit != 'true'
+      with:
+        location: ${{ steps.location.outputs.path }}
+        msystem: UCRT64
+        cache: false
+        update: true
+        install: >-
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-qt6-base
+          mingw-w64-ucrt-x86_64-qt6-svg
+          mingw-w64-ucrt-x86_64-libusb
+          mingw-w64-ucrt-x86_64-ninja
+          mingw-w64-ucrt-x86_64-cmake
+          mingw-w64-ucrt-x86_64-cppcheck
+    - shell: pwsh
+      env:
+        MSYS_ROOT: ${{ steps.location.outputs.path }}/msys64
+      run: |
+        $bin = Join-Path $env:MSYS_ROOT 'ucrt64/bin'
+        if (!(Test-Path -LiteralPath (Join-Path $bin 'g++.exe'))) { throw "UCRT64 toolchain missing at $bin" }
+        $bin >> $env:GITHUB_PATH
+        & (Join-Path $env:MSYS_ROOT 'usr/bin/pacman.exe') -Q
+    - uses: actions/cache/save@v5
+      if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ steps.location.outputs.path }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}

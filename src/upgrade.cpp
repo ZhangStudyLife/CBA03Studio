@@ -19,8 +19,7 @@ QByteArray firmwareImage(const QString &path) {
                 continue;
             require(!eof && line.startsWith(':') && line.size() % 2 == 1, "HEX 文件格式错误");
             QByteArray row = QByteArray::fromHex(line.mid(1));
-            require(row.size() >= 5 && row.toHex() == line.mid(1).toLower() &&
-                        row.size() == 5 + quint8(row[0]),
+            require(row.size() >= 5 && row.toHex() == line.mid(1).toLower() && row.size() == 5 + quint8(row[0]),
                     "HEX 记录长度错误");
             quint8 sum = 0;
             for (char c : row)
@@ -46,22 +45,20 @@ QByteArray firmwareImage(const QString &path) {
         require(eof, "HEX 文件缺少结束记录");
     }
     require(image.size() >= 8 && image.size() <= end - base, "固件长度超出应用区");
-    auto sp = qFromLittleEndian<quint32>(image.constData()),
-         pc = qFromLittleEndian<quint32>(image.constData() + 4);
-    require(sp > 0x20000000 && sp <= 0x20024000 && (sp & 3) == 0 && (pc & 1) && pc >= base &&
-                pc < base + image.size(),
+    QDataStream vectorTable(image);
+    vectorTable.setByteOrder(QDataStream::LittleEndian);
+    quint32 sp, pc;
+    vectorTable >> sp >> pc;
+    require(sp > 0x20000000 && sp <= 0x20024000 && (sp & 3) == 0 && (pc & 1) && pc >= base && pc < base + image.size(),
             "向量表与 CBA03 应用区不符");
     return image;
 }
 void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress) {
     auto send = [&](int id, QByteArray d) { bus.send({quint32(id), d, false, false}); };
     auto recv = [&](int id, int ms = 2000) {
-        return bus.wait([=](const Frame &f) { return !f.ext && (f.id == quint32(id) || f.id == 0); }, ms)
-            .data;
+        return bus.wait([=](const Frame &f) { return !f.ext && (f.id == quint32(id) || f.id == 0); }, ms).data;
     };
-    auto ack = [&](int id, int ms = 2000) {
-        require(recv(id, ms).startsWith(char(0x79)), "引导器没有确认当前步骤");
-    };
+    auto ack = [&](int id, int ms = 2000) { require(recv(id, ms).startsWith(char(0x79)), "引导器没有确认当前步骤"); };
     bus.flush();
     send(0x128, QByteArray(1, 0x7f));
     ack(0x128);
