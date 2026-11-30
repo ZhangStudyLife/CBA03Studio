@@ -14,7 +14,7 @@ jobs:
     name: C++ format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
       - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' | xargs -0 clang-format --dry-run --Werror
 
@@ -27,7 +27,7 @@ jobs:
     env:
       SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -184,7 +184,7 @@ jobs:
     needs: build
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64
@@ -209,7 +209,7 @@ jobs:
     concurrency:
       group: release-${{ github.ref }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64
