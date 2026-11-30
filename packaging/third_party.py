@@ -80,8 +80,14 @@ def main():
     # The standalone updater helper links statically so it can run from a temp
     # directory. Include its GCC and MinGW-w64 runtime sources and notices too.
     package_prefix = "mingw-w64-" + ("ucrt-" if prefix.name == "ucrt64" else "") + "x86_64-"
-    for name in ["gcc-libs", "crt", "headers", "winpthreads"]:
-        shipped.setdefault(package_prefix + name, []).append("CBA03Apply.exe (toolchain runtime/headers)")
+    static_runtime = "CBA03Apply.exe (toolchain runtime/headers)"
+    for name in ["crt", "headers", "winpthreads"]:
+        shipped.setdefault(package_prefix + name, []).append(static_runtime)
+    gcc_runtime = [name for name in shipped if packages[name][0]["%BASE%"] == ["mingw-w64-gcc"]]
+    if not gcc_runtime:
+        raise RuntimeError("Cannot identify the GCC runtime packages accompanying CBA03Apply.exe")
+    for name in gcc_runtime:
+        shipped[name].append(static_runtime)
 
     licenses = dist / "licenses"
     repo = Path(__file__).resolve().parent.parent
