@@ -1,0 +1,40 @@
+[Setup]
+AppId={{1B8EABF3-9C49-47D3-93F2-BF7579C61795}
+AppName=CBA03 Studio
+AppVersion={#StudioVersion}
+AppPublisher=ZhangStudyLife
+AppPublisherURL=https://github.com/ZhangStudyLife
+AppSupportURL=https://github.com/ZhangStudyLife/CBA03Studio
+DefaultDirName={localappdata}\Programs\CBA03Studio
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+DefaultGroupName=CBA03 Studio
+DisableProgramGroupPage=yes
+WizardStyle=modern
+Compression=lzma2/fast
+SolidCompression=yes
+OutputDir={#OutputPath}
+OutputBaseFilename=CBA03Studio-v{#StudioVersion}-windows-x64
+SetupIconFile=..\assets\studio.ico
+UninstallDisplayIcon={app}\CBA03Studio.exe
+VersionInfoVersion={#StudioVersion}.0
+VersionInfoProductVersion={#StudioVersion}
+VersionInfoProductName=CBA03 Studio
+AppMutex=CBA03Studio.Gui
+SetupMutex=CBA03Studio.Setup
+CloseApplications=no
+RestartApplications=no
+Uninstallable=not IsPortable
+CreateUninstallRegKey=not IsPortable
+[Files]
+Source: "{#DistPath}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+[Icons]
+Name: "{group}\CBA03 Studio"; Filename: "{app}\CBA03Studio.exe"; Check: not IsPortable
+[Run]
+Filename: "{app}\CBA03Studio.exe"; Description: "Launch CBA03 Studio"; Flags: nowait postinstall skipifsilent
+[Code]
+function IsPortable: Boolean;
+begin
+  Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;

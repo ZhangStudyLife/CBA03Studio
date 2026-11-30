@@ -1,0 +1,3 @@
+#pragma once
+#define STUDIO_VERSION "@PROJECT_VERSION@"
+#define STUDIO_REPOSITORY "ZhangStudyLife/CBA03Studio"

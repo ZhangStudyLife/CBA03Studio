@@ -1,11 +1,12 @@
 param(
     [string]$QtBin = 'C:\msys64\mingw64\bin',
-    [string]$DmRoot = 'E:\dm-tools\DM_DeviceSDK'
+    [string]$DmRoot = 'E:\dm-tools\DM_DeviceSDK',
+    [string]$Dist = (Join-Path $PSScriptRoot 'dist')
 )
 $ErrorActionPreference='Stop'
 $env:Path="$QtBin;$env:Path"
 $build=Join-Path $PSScriptRoot 'build/cmake'
-$dist=Join-Path $PSScriptRoot 'dist'
+$dist=[IO.Path]::GetFullPath($Dist)
 function Check-Result { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXITCODE)"} }
 cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
 Check-Result

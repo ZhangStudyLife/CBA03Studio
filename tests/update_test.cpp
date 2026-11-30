@@ -1,0 +1,34 @@
+#include "updater.h"
+#include "version.h"
+#include <iostream>
+int main() {
+    const QString asset = "CBA03Studio-v1.10.0-windows-x64.exe";
+    QJsonObject file{{"name", asset},
+                     {"state", "uploaded"},
+                     {"size", 512},
+                     {"digest", "sha256:" + QString(64, 'a')},
+                     {"browser_download_url",
+                      "https://github.com/" STUDIO_REPOSITORY "/releases/download/v1.10.0/" + asset}};
+    QJsonObject meta{{"tag_name", "v1.10.0"}, {"assets", QJsonArray{file}}};
+    if (studioRelease(meta, "1.9.9").filename != asset || !studioRelease(meta, "1.10.0").version.isEmpty() ||
+        !studioRelease(meta, "2.0.0").version.isEmpty())
+        return 1;
+    for (auto field : {"digest", "browser_download_url", "state", "size"}) {
+        auto bad = file;
+        bad.remove(field);
+        meta["assets"] = QJsonArray{bad};
+        try {
+            studioRelease(meta, "1.0.0");
+            return 2;
+        } catch (const std::exception &) {
+        }
+    }
+    meta["assets"] = QJsonArray{file};
+    meta["prerelease"] = true;
+    try {
+        studioRelease(meta, "1.0.0");
+        return 3;
+    } catch (const std::exception &) {
+    }
+    return 0;
+}

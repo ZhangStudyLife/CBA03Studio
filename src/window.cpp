@@ -1,4 +1,5 @@
 #include "window.h"
+#include "version.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -58,11 +59,9 @@ Window::Window() {
     col->setContentsMargins(18, 13, 18, 12);
     auto head = new QHBoxLayout;
     col->addLayout(head);
-    auto seal = new QLabel("关节");
-    seal->setAlignment(Qt::AlignCenter);
+    auto seal = new QLabel;
     seal->setFixedSize(40, 40);
-    seal->setStyleSheet("font-family:KaiTi;font-size:16px;font-weight:bold;border:2px solid "
-                        "#a53e36;color:#a53e36;background:white;");
+    seal->setPixmap(windowIcon().pixmap(40, 40));
     head->addWidget(seal);
     auto titles = new QVBoxLayout;
     titles->setSpacing(0);
@@ -124,6 +123,7 @@ Window::Window() {
     tabs->addTab(parameterPage(), "设备参数与动作");
     tabs->addTab(servicePage(), "维护与报文");
     tabs->addTab(legacyPage(), "旧协议工具");
+    tabs->addTab(settingsPage(), "设置");
     notice = new QLabel("打开模块前，请在达妙 DMTool 中关闭设备。");
     notice->setWordWrap(true);
     col->addWidget(notice);
@@ -145,6 +145,24 @@ Window::Window() {
         }
     });
     uiClock.start();
+    auto check = [this] {
+        if (autoUpdate->isChecked())
+            updater.check();
+    };
+    auto checkTimer = new QTimer(this);
+    connect(checkTimer, &QTimer::timeout, this, check);
+    checkTimer->start(6 * 60 * 60 * 1000);
+    if (QCoreApplication::arguments().contains("--update-failed"))
+        updateStatus->setText("上次安装未完成，当前版本已重新打开。请检查安装目录写权限并重试。");
+    else
+        QTimer::singleShot(1200, this, check);
+    connect(&uiClock, &QTimer::timeout, this, [this] {
+        if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream &&
+            !flashing && !recording.isOpen() && !QApplication::activeModalWidget() &&
+            !QApplication::activePopupWidget() && updater.apply())
+            close();
+    });
+
     connect(&worker, &QProcess::readyReadStandardOutput, this, [this] {
         incoming += worker.readAllStandardOutput();
         int nl;
@@ -173,6 +191,43 @@ Window::Window() {
     connect(protocolBox, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
     connect(modeBox, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
     refresh();
+}
+QWidget *Window::settingsPage() {
+    auto page = new QWidget;
+    auto layout = new QVBoxLayout(page);
+    auto updates = new QGroupBox("软件更新");
+    auto u = new QVBoxLayout(updates);
+    u->addWidget(new QLabel("CBA03 Studio   v" STUDIO_VERSION "   ·   Windows x64"));
+    autoUpdate = new QCheckBox("自动检查并安装稳定版更新");
+    autoUpdate->setChecked(QSettings().value("updates/automatic", true).toBool());
+    u->addWidget(autoUpdate);
+    auto stateRow = new QHBoxLayout;
+    button("检查并更新", stateRow, [this] { updater.check(); });
+    updateStatus = new QLabel("电机连接期间会推迟安装。");
+    updateStatus->setWordWrap(true);
+    stateRow->addWidget(updateStatus, 1);
+    u->addLayout(stateRow);
+    layout->addWidget(updates);
+    updater.report = [this](QString message) { updateStatus->setText(message); };
+    connect(autoUpdate, &QCheckBox::toggled, this, [this](bool enabled) {
+        QSettings().setValue("updates/automatic", enabled);
+        if (enabled)
+            updater.check();
+        else {
+            updater.cancel();
+            updateStatus->setText("已关闭自动更新");
+        }
+    });
+    auto project = new QGroupBox("GitHub");
+    auto links = new QHBoxLayout(project);
+    button("作者主页 · ZhangStudyLife", links,
+           [] { QDesktopServices::openUrl(QUrl("https://github.com/ZhangStudyLife")); });
+    button("☆  给 CBA03 Studio 点星", links,
+           [] { QDesktopServices::openUrl(QUrl("https://github.com/" STUDIO_REPOSITORY)); });
+    links->addStretch();
+    layout->addWidget(project);
+    layout->addStretch();
+    return page;
 }
 QWidget *Window::monitorPage() {
     auto page = new QWidget;

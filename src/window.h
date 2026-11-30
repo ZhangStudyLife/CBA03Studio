@@ -1,5 +1,6 @@
 #pragma once
 #include "plot.h"
+#include "updater.h"
 #include <QtWidgets>
 class Window : public QMainWindow {
   public:
@@ -9,6 +10,10 @@ class Window : public QMainWindow {
     void closeEvent(QCloseEvent *) override;
 
   private:
+    StudioUpdater updater{this};
+    QCheckBox *autoUpdate;
+    QLabel *updateStatus;
+    QWidget *settingsPage();
     QProcess worker;
     QTimer pulse, uiClock;
     QElapsedTimer timer;

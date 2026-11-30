@@ -2,6 +2,12 @@
 
 面向守护兽 CBA03 和达妙单通道 USB2CANFD 的 Windows C++ 上位机。发布目录中的 `CBA03Studio.exe` 可以直接双击运行。分发时复制整个 `dist` 目录，界面会从同目录启动通信程序 `CBA03Link.exe`。
 
+## 下载与自动更新
+
+从 [GitHub Releases](https://github.com/ZhangStudyLife/CBA03Studio/releases/latest) 下载带版本号的 Windows x64 安装包。安装到当前用户目录即可运行。设置页提供作者主页、项目 Star 入口和“检查并更新”。
+
+首次支持自动更新的版本为 1.0.0。开启自动更新后，程序在启动时和运行期间每 6 小时检查一次 GitHub 稳定版。它核对发布包的名称、字节数和 GitHub 提供的 SHA-256，再等待电机断开、采集和固件操作结束、对话框关闭后安装并重新启动。设置里可以关闭自动更新。升级保留原程序路径和用户设置。
+
 ## 连接这台电机
 
 在达妙 DMTool 里关闭设备，保留电机供电。打开工作台，选择 **CyberBeast · 扩展帧**、**Classic · 1 Mbit/s**、节点 **1**，点 **连接电机**。工作台通过达妙 SDK 打开 USB 模块，连接栏选择的是 CAN 总线速率，无需填 COM 口或串口波特率。节点未知时，**查找节点** 会监听 1.5 秒心跳，只有一个节点时自动填入。关闭心跳的设备可直接输入已知节点号连接。
@@ -28,3 +34,9 @@
 脚本编译程序、运行离线协议测试，部署 Qt 平台插件、C++ 运行库和达妙通信库到 `dist`。测试覆盖五种控制编码、Classic CAN 的 64 位分段读取与超时重试、模拟 Bootloader 的擦写和读回失败处理。
 
 协议对应 [robot_mc](https://github.com/cyberbeast0829/robot_mc) 的 `Core/Src/can_cyberbeast.c`、`Core/Src/can_mit.c` 和 `tools/blcan.py`。
+
+## CI 与发布
+
+推送到 main 或提交 PR 后，GitHub Actions 会在 Windows x64 上编译、测试并打包。发布版本时修改仓库根目录的 `VERSION`，提交后推送对应的 `vX.Y.Z` 标签。标签与 `VERSION` 不一致会使构建失败。标签构建通过后，CD 将完整安装包 `CBA03Studio-vX.Y.Z-windows-x64.exe` 上传到 GitHub Releases，供客户端自动更新。
+
+本地打包使用 Inno Setup 6。运行 `./build.ps1` 后执行 `./packaging/package.ps1 -Iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'`，安装包输出到 `out`。若工作台正在使用默认的 `dist` 目录，可将两条命令的 `-Dist` 参数均指向其他目录。
