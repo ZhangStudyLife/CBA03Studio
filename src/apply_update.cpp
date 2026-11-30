@@ -1,9 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <filesystem>
-#include <shellapi.h>
 #include <string>
-#include <vector>
 #include <windows.h>
+
+// Shell declarations depend on the Windows base types above.
+#include <shellapi.h>
 
 namespace fs = std::filesystem;
 
