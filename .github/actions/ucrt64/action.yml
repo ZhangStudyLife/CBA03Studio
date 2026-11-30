@@ -3,7 +3,7 @@ description: Cache a weekly toolchain for checks and install a fresh one for tag
 outputs:
   location:
     description: MSYS2 installation directory
-    value: ${{ steps.location.outputs.path }}
+    value: ${{ steps.location.outputs.path }}/msys64
 runs:
   using: composite
   steps:
@@ -37,7 +37,7 @@ runs:
           mingw-w64-ucrt-x86_64-cppcheck
     - shell: pwsh
       env:
-        MSYS_ROOT: ${{ steps.location.outputs.path }}
+        MSYS_ROOT: ${{ steps.location.outputs.path }}/msys64
       run: |
         $bin = Join-Path $env:MSYS_ROOT 'ucrt64/bin'
         if (!(Test-Path -LiteralPath (Join-Path $bin 'g++.exe'))) { throw "UCRT64 toolchain missing at $bin" }
