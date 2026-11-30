@@ -72,4 +72,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          gh release create "$TAG" "CBA03Studio-${TAG}-windows-x64.exe" --repo "$REPO" --verify-tag --latest --title "CBA03 Studio $TAG" --generate-notes
+          file="CBA03Studio-$TAG-windows-x64.exe"
+          sha=$(sha256sum "$file" | cut -d ' ' -f1)
+          bytes=$(stat -c %s "$file")
+          jq -n --arg tag "$TAG" --arg name "$file" --arg sha "sha256:$sha" --argjson size "$bytes" \
+            --arg url "https://github.com/$REPO/releases/download/$TAG/$file" \
+            '{tag_name:$tag,draft:false,prerelease:false,assets:[{name:$name,state:"uploaded",size:$size,digest:$sha,browser_download_url:$url}]}' > CBA03Studio-update.json
+          gh release create "$TAG" "$file" CBA03Studio-update.json --repo "$REPO" --verify-tag --latest --title "CBA03 Studio $TAG" --generate-notes

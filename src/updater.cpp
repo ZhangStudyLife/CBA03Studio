@@ -77,8 +77,7 @@ void StudioUpdater::check() {
     if (active || staged)
         return;
     report("正在检查 GitHub 发布…");
-    auto r = request(QUrl("https://api.github.com/repos/" STUDIO_REPOSITORY "/releases/latest"));
-    r.setRawHeader("Accept", "application/vnd.github+json");
+    auto r = request(QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/CBA03Studio-update.json"));
     auto *reply = active = network.get(r);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
