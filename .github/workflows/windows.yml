@@ -170,7 +170,7 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64
           path: out
@@ -191,7 +191,7 @@ jobs:
       group: release-${{ github.ref }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64
           path: out
