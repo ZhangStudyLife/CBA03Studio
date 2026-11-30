@@ -3,14 +3,15 @@
 import argparse
 import concurrent.futures
 import filecmp
+import os
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path
 
 MSYS_SOURCES = "https://repo.msys2.org/mingw/sources/"
+SYSTEM_TOOLS = Path(os.environ["SystemRoot"]) / "System32"
 INNO_SOURCE = "https://github.com/jrsoftware/issrc/archive/refs/tags/is-6_7_4.zip"
 REVIEWED_BASES = set("""
 brotli bzip2 crt double-conversion freetype gcc gettext glib2 graphite2
@@ -29,11 +30,18 @@ def package_data(path):
     return values
 
 
+def download(url, target):
+    subprocess.run([str(SYSTEM_TOOLS / "curl.exe"), "--fail", "--silent", "--show-error", "--location",
+                    "--retry", "2", "--retry-all-errors", "--connect-timeout", "15", "--max-time", "120",
+                    "--output", str(target), url], check=True)
+
+
 def download_source(folder, name):
     archive = folder / name
-    with urllib.request.urlopen(MSYS_SOURCES + name, timeout=60) as response, archive.open("wb") as output:
-        shutil.copyfileobj(response, output)
-    contents = subprocess.check_output(["tar", "-tf", str(archive)], text=True).splitlines()
+    download(MSYS_SOURCES + name, archive)
+    # Use Windows bsdtar, which reads zstd packages without a companion executable on PATH.
+    contents = subprocess.check_output([str(SYSTEM_TOOLS / "tar.exe"), "-tf", str(archive)],
+                                       text=True, encoding="utf-8", errors="replace").splitlines()
     if not any(Path(entry).name == "PKGBUILD" for entry in contents):
         raise RuntimeError(f"Missing MSYS2 build recipe in {name}")
 
@@ -138,8 +146,7 @@ def main():
         folder = Path(temporary)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             list(executor.map(lambda name: download_source(folder, name), sorted(archives)))
-        with urllib.request.urlopen(INNO_SOURCE, timeout=60) as response, (folder / "inno-setup-6.7.4.zip").open("wb") as output:
-            shutil.copyfileobj(response, output)
+        download(INNO_SOURCE, folder / "inno-setup-6.7.4.zip")
         with zipfile.ZipFile(folder / "inno-setup-6.7.4.zip") as inno:
             license_name = next(name for name in inno.namelist() if name.lower().endswith("/license.txt"))
             (licenses / "inno-setup.txt").write_bytes(inno.read(license_name))
