@@ -1,13 +1,11 @@
 #include "plot.h"
 #include <cmath>
 Plot::Plot(QWidget *parent) : QWidget(parent) {
-    time.start();
     setMinimumSize(260, 110);
 }
-void Plot::add(double y) {
+void Plot::add(double t, double y) {
     if (!std::isfinite(y))
         return;
-    const double t = time.elapsed() / 1000.;
     points.append({t, y});
     while (!points.isEmpty() && points.first().x() < t - 12)
         points.removeFirst();
@@ -15,7 +13,6 @@ void Plot::add(double y) {
 }
 void Plot::clear() {
     points.clear();
-    time.restart();
     update();
 }
 void Plot::paintEvent(QPaintEvent *) {

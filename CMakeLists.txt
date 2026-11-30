@@ -39,7 +39,7 @@ elseif(MSVC)
     set_property(TARGET CBA03Apply PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 add_executable(CBA03Link src/link.cpp src/protocol.cpp src/upgrade.cpp)
-target_link_libraries(CBA03Link PRIVATE Qt6::Core)
+target_link_libraries(CBA03Link PRIVATE Qt6::Core winmm)
 if(STUDIO_GS_USB)
     include(FetchContent)
     FetchContent_Declare(gsusb_canfd

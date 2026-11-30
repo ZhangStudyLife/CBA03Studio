@@ -757,6 +757,8 @@ void Window::handle(QJsonObject o) {
             send({{"op", "trace"}, {"enabled", true}}, false);
     } else if (e == "sample") {
         bool first = lastSample < 0;
+        const bool refreshControls = first || timer.elapsed() - lastSample >= 700 ||
+                                     o["axis"] != current["axis"] || o["fault"] != current["fault"];
         current = o;
         lastSample = timer.elapsed();
         status->setText("在线");
@@ -768,9 +770,10 @@ void Window::handle(QJsonObject o) {
                 o[i.key()].isDouble()
                     ? QString::number(o[i.key()].toDouble(), 'f', i.key() == "pos" || i.key() == "iq" ? 3 : 2)
                     : QString("—"));
+        const double sampleSeconds = o["sampleMs"].toDouble(lastSample) / 1000.;
         for (int i = 0; i < 2; i++)
             if (auto value = o[signalBox[i]->currentData().toString()]; value.isDouble())
-                plots[i]->add(value.toDouble());
+                plots[i]->add(sampleSeconds, value.toDouble());
         state->setText(axisName(o["axis"].toInt()) + "   ·   " + faultText(o["fault"].toInt()));
         if (recording.isOpen()) {
             QStringList vals = {QDateTime::currentDateTime().toString(Qt::ISODateWithMs)};
@@ -784,6 +787,8 @@ void Window::handle(QJsonObject o) {
                 recordToggle();
             }
         }
+        if (!refreshControls)
+            return;
     } else if (e == "value") {
         QString key = o["name"].toString();
         if (rowOf.contains(key))

@@ -13,6 +13,8 @@
 #include <mutex>
 #include <numbers>
 #include <thread>
+#include <windows.h>
+#include <timeapi.h>
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 namespace {
@@ -22,6 +24,8 @@ std::deque<QJsonObject> input;
 std::atomic_bool ended = false, interruptWait = false;
 void output(QString event, QJsonObject o = {}) {
     o["event"] = event;
+    if (event == "sample")
+        o["sampleMs"] = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
     std::cout << "CBA " << QJsonDocument(o).toJson(QJsonDocument::Compact).constData() << std::endl;
 }
 void readCommands() {
@@ -45,6 +49,7 @@ void readCommands() {
             input.push_back(cmd);
         inputReady.notify_one();
     }
+    std::lock_guard guard(inputMutex);
     ended = true;
     inputReady.notify_one();
 }
@@ -244,26 +249,40 @@ class Session {
         }
         received[type] = Clock::now();
     }
+    Clock::time_point publishedAt{};
+    std::chrono::microseconds pollInterval(int bitrate) const {
+        // Six standard telemetry queries and the selected endpoints share each round.
+        // Budget about 30% of the nominal bus for request/reply pairs (~320 bits each).
+        const qint64 reads = 6 + watches.size();
+        const double budgetSeconds = reads * 320.0 / (0.30 * bitrate);
+        const auto budget = std::chrono::ceil<std::chrono::microseconds>(std::chrono::duration<double>(budgetSeconds));
+        return std::max(16667us, budget); // At most 60 complete samples per second.
+    }
     void poll() {
         static constexpr int types[] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x47};
         bus.pump();
         auto now = Clock::now();
-        int type = types[queryIndex];
-        QByteArray data(8, 0);
-        if (type == 0x45)
-            data[0] = 5;
-        proto.send(5, type, data);
-        queryIndex = (queryIndex + 1) % 6;
-        if (queryIndex != 0)
-            return;
-        for (auto it = watches.cbegin(); it != watches.cend(); ++it)
+        for (int type : types) {
+            if (ended || interruptWait)
+                return;
+            QByteArray data(8, 0);
+            if (type == 0x45)
+                data[0] = 5;
+            proto.send(5, type, data);
+        }
+        for (auto it = watches.cbegin(); it != watches.cend(); ++it) {
+            if (ended || interruptWait)
+                return;
             proto.send(4, 0x20, QByteArray(1, 0) + be16(it.key()) + char(4) + be32(0), 0);
+        }
         if (now - linkStart > 2500ms) {
             for (int key : types)
                 require(received.contains(key) && now - received[key] < 1800ms,
                         QString("查询 0x%1 无新回包，请检查电机与总线").arg(key, 2, 16));
         }
-        if (received.size() == 6) {
+        if (std::all_of(std::begin(types), std::end(types),
+                        [&](int key) { return received.value(key) > publishedAt; })) {
+            publishedAt = now;
             latest["axis"] = (now - heartbeat < 600ms) ? axis : -1;
             latest["stream"] = driving;
             output("sample", latest);
@@ -609,14 +628,28 @@ int main(int argc, char **argv) {
             output("legacyready");
         } else
             session->connectMotor();
+        // Windows can round short timed waits to ~16 ms at the default clock resolution.
+        const bool fineTimer = !session->boot && timeBeginPeriod(1) == TIMERR_NOERROR;
+        auto restoreTimer = qScopeGuard([&] {
+            if (fineTimer)
+                timeEndPeriod(1);
+        });
         auto sampleAt = Clock::now(), driveAt = Clock::now();
         int failures = 0;
         while (!ended) {
             QJsonObject c;
             {
                 std::unique_lock g(inputMutex);
-                if (input.empty())
-                    inputReady.wait_for(g, 2ms);
+                if (input.empty() && !ended) {
+                    auto wake = session->boot ? Clock::time_point::max() : sampleAt;
+                    if (session->driving)
+                        wake = std::min(wake, driveAt);
+                    auto hasCommand = [] { return ended || !input.empty(); };
+                    if (wake == Clock::time_point::max())
+                        inputReady.wait(g, hasCommand);
+                    else
+                        inputReady.wait_until(g, wake, hasCommand);
+                }
                 if (!input.empty()) {
                     c = input.front();
                     input.pop_front();
@@ -663,7 +696,14 @@ int main(int argc, char **argv) {
                     if (!interruptWait)
                         output("warning", {{"text", QString::fromUtf8(e.what())}});
                 }
-                sampleAt = Clock::now() + (session->legacy ? 30ms : 10ms);
+                if (session->legacy) {
+                    sampleAt = Clock::now() + 30ms;
+                } else {
+                    const auto interval = session->pollInterval(arb);
+                    sampleAt += interval;
+                    if (sampleAt <= now)
+                        sampleAt = now + interval;
+                }
             }
         }
     } catch (const std::exception &e) {
