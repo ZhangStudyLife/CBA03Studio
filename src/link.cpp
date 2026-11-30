@@ -36,8 +36,7 @@ void readCommands() {
         std::lock_guard guard(inputMutex);
         if (cmd["op"] == "pulse") {
             cmd["receipt"] =
-                double(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch())
-                           .count());
+                double(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             if (!input.empty() && input.back()["op"] == "pulse")
                 input.pop_back();
         }
@@ -97,15 +96,12 @@ class Damiao final : public BufferedChannel {
     static void rx(dmcan_device_handle *, usb_rx_frame_t *raw) {
         if (raw->head.channel != 0 || raw->head.dir || raw->head.rtr)
             return;
-        Frame f{
-            raw->head.can_id,
-            QByteArray(reinterpret_cast<char *>(raw->payload), dmcan_utils_get_len_from_dlc(raw->head.dlc)),
-            bool(raw->head.ext), bool(raw->head.canfd)};
+        Frame f{raw->head.can_id,
+                QByteArray(reinterpret_cast<char *>(raw->payload), dmcan_utils_get_len_from_dlc(raw->head.dlc)),
+                bool(raw->head.ext), bool(raw->head.canfd)};
         instance->enqueue(std::move(f));
     }
-    static void err(dmcan_device_handle *, usb_rx_frame_t *) {
-        instance->reportError();
-    }
+    static void err(dmcan_device_handle *, usb_rx_frame_t *) { instance->reportError(); }
 
   public:
     using BufferedChannel::BufferedChannel;
@@ -166,7 +162,6 @@ class Damiao final : public BufferedChannel {
         if (observeTx)
             observeTx(f);
     }
-
 };
 using StudioChannel = Damiao;
 #else
@@ -297,9 +292,7 @@ class Session {
             return {};
         return bus
             .wait(
-                [&](const Frame &f) {
-                    return !f.ext && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8;
-                },
+                [&](const Frame &f) { return !f.ext && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8; },
                 700)
             .data;
     }
@@ -334,15 +327,13 @@ class Session {
             return;
         }
         if (op == 4 || op == 5) {
-            require(a == int(a) && a >= 0 && a <= 26 && b == int(b) && b >= 0 && b <= 26,
-                    "变量编号须为 0–26 的整数");
+            require(a == int(a) && a >= 0 && a <= 26 && b == int(b) && b >= 0 && b <= 26, "变量编号须为 0–26 的整数");
             auto reply = legacyRequest(op, QByteArray(1, char(a)) + char(b), true);
             QStringList values;
             for (int i : {0, 4})
-                values << QString::number(
-                    std::bit_cast<float>(qFromLittleEndian<quint32>(reply.constData() + i)), 'g', 8);
-            output("progress",
-                   {{"text", QString("旧协议变量 %1 / %2 = %3").arg(a).arg(b).arg(values.join(" / "))}});
+                values << QString::number(std::bit_cast<float>(qFromLittleEndian<quint32>(reply.constData() + i)), 'g',
+                                          8);
+            output("progress", {{"text", QString("旧协议变量 %1 / %2 = %3").arg(a).arg(b).arg(values.join(" / "))}});
             return;
         }
         if (op == 6 || op == 7 || op == 8) {
@@ -379,18 +370,15 @@ class Session {
     Session(StudioChannel &b, int node, bool fd) : bus(b), proto{b, node, 0, fd} {
         bus.observeTx = [this](const Frame &f) {
             if (trace)
-                output(
-                    "frame",
-                    {{"dir", "TX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
+                output("frame",
+                       {{"dir", "TX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
         };
         bus.observe = [this](const Frame &f) {
             if (trace)
-                output(
-                    "frame",
-                    {{"dir", "RX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
+                output("frame",
+                       {{"dir", "RX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
             observeQuery(f);
-            if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 18) & 255) != 0x48 ||
-                f.data.size() < 8)
+            if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 18) & 255) != 0x48 || f.data.size() < 8)
                 return;
             heartbeat = Clock::now();
             axis = quint8(f.data[1]) >> 4;
@@ -406,8 +394,7 @@ class Session {
             return;
         }
         if (!boot)
-            proto.send(emergency ? 0 : 3, emergency ? 0xc0 : 0x63, QByteArray(8, 0), 0,
-                       emergency ? 255 : proto.node);
+            proto.send(emergency ? 0 : 3, emergency ? 0xc0 : 0x63, QByteArray(8, 0), 0, emergency ? 255 : proto.node);
     }
     void connectMotor() {
         bus.flush();
@@ -422,9 +409,8 @@ class Session {
         QJsonArray list;
         for (const auto &ep : proto.endpoints)
             list.append(ep);
-        output(
-            "ready",
-            {{"endpoints", list}, {"gear", proto.gear}, {"calibrated", proto.read("config.pre_calibrated")}});
+        output("ready",
+               {{"endpoints", list}, {"gear", proto.gear}, {"calibrated", proto.read("config.pre_calibrated")}});
     }
     void sample() {
         auto pair = [&](int type, QString a, QString b, double scale = 1.0) {
@@ -453,8 +439,7 @@ class Session {
         sample();
         require(axis == 1 && latest["fault"].toInt() == 0, "请确认关节空闲且无故障");
         group = values["group"].toBool();
-        require(!group || (proto.node < 8 && selected < 4),
-                "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
+        require(!group || (proto.node < 8 && selected < 4), "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
         mode = selected;
         target = proto.control(mode, values);
         ownsMotor = true;
@@ -467,8 +452,8 @@ class Session {
             try {
                 bus.wait(
                     [&](const Frame &f) {
-                        return f.ext && int((f.id >> 2) & 255) == proto.node &&
-                               ((f.id >> 18) & 255) == 0x48 && axis == 8 && faultSummary == 0;
+                        return f.ext && int((f.id >> 2) & 255) == proto.node && ((f.id >> 18) & 255) == 0x48 &&
+                               axis == 8 && faultSummary == 0;
                     },
                     10);
                 break;
@@ -673,8 +658,8 @@ int main(int argc, char **argv) {
             }
             auto now = Clock::now();
             if (!interruptWait && !ended && session->driving && now >= driveAt) {
-                if (now - session->lastDrive > 300ms || now - session->heartbeat > 500ms ||
-                    session->axis != 8 || session->faultSummary != 0) {
+                if (now - session->lastDrive > 300ms || now - session->heartbeat > 500ms || session->axis != 8 ||
+                    session->faultSummary != 0) {
                     session->stop();
                     output("error", {{"text", "控制已停：界面、心跳或驱动状态异常"}});
                 } else

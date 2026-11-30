@@ -1,8 +1,6 @@
 #include "plot.h"
 #include <cmath>
-Plot::Plot(QWidget *parent) : QWidget(parent) {
-    setMinimumSize(260, 110);
-}
+Plot::Plot(QWidget *parent) : QWidget(parent) { setMinimumSize(260, 110); }
 void Plot::add(double t, double y) {
     if (!std::isfinite(y))
         return;
@@ -54,8 +52,7 @@ void Plot::paintEvent(QPaintEvent *) {
     bool first = true;
     double prev = 0;
     for (auto v : points) {
-        QPointF pt(r.right() + (v.x() - now) * r.width() / 12,
-                   r.bottom() - (v.y() - lo) * r.height() / (hi - lo));
+        QPointF pt(r.right() + (v.x() - now) * r.width() / 12, r.bottom() - (v.y() - lo) * r.height() / (hi - lo));
         if (first || v.x() - prev > 0.6)
             path.moveTo(pt);
         else

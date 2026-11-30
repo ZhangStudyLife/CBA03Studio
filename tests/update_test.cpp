@@ -3,12 +3,12 @@
 #include <iostream>
 int main() {
     const QString asset = STUDIO_RELEASE_NAME "-v1.10.0-windows-x64.exe";
-    QJsonObject file{{"name", asset},
-                     {"state", "uploaded"},
-                     {"size", 512},
-                     {"digest", "sha256:" + QString(64, 'a')},
-                     {"browser_download_url",
-                      "https://github.com/" STUDIO_REPOSITORY "/releases/download/v1.10.0/" + asset}};
+    QJsonObject file{
+        {"name", asset},
+        {"state", "uploaded"},
+        {"size", 512},
+        {"digest", "sha256:" + QString(64, 'a')},
+        {"browser_download_url", "https://github.com/" STUDIO_REPOSITORY "/releases/download/v1.10.0/" + asset}};
     QJsonObject meta{{"tag_name", "v1.10.0"}, {"assets", QJsonArray{file}}};
     if (studioRelease(meta, "1.9.9").filename != asset || !studioRelease(meta, "1.10.0").version.isEmpty() ||
         !studioRelease(meta, "2.0.0").version.isEmpty())

@@ -45,8 +45,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     } else if (GetLastError() != ERROR_INVALID_PARAMETER)
         return 3;
     const auto folder = app.parent_path();
-    std::wstring flags =
-        L"/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS /DIR=" + quote(folder);
+    std::wstring flags = L"/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS /DIR=" + quote(folder);
     if (GetFileAttributesW((folder / L"unins000.dat").c_str()) == INVALID_FILE_ATTRIBUTES)
         flags += L" /PORTABLE=1";
     const auto result = launch(setup, flags, true);

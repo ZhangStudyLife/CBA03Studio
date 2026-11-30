@@ -25,8 +25,7 @@ void controlTest() {
     Protocol protocol{bus, 1, 0, false};
     protocol.gear = 9;
     protocol.firmware = 0x010005;
-    protocol.limits = {{"p_max", 0},  {"v_max", 20}, {"kp_max", 100},
-                       {"kd_max", 5}, {"i_max", 10}, {"tau", 9}};
+    protocol.limits = {{"p_max", 0}, {"v_max", 20}, {"kp_max", 100}, {"kd_max", 5}, {"i_max", 10}, {"tau", 9}};
     QJsonObject target = {{"p", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}, {"rpm", 20}, {"i", 2}};
     require(protocol.control(0, target).toHex() == "ffff800000000800", "1.0.5 MIT 位置量程错误");
     protocol.firmware = 0x010007;
@@ -54,15 +53,13 @@ void endpointTest() {
     int sends = 0;
     bus.onSend = [&](const Frame &f) {
         int offset = int(u32(QByteArrayView(f.data).sliced(4)));
-        require(f.ext && int((f.id >> 18) & 255) == 0x20 && f.data.mid(1, 3).toHex() == "004104",
-                "读取请求错误");
+        require(f.ext && int((f.id >> 18) & 255) == 0x20 && f.data.mid(1, 3).toHex() == "004104", "读取请求错误");
         if (++sends == 1)
             return;
         auto id = (4u << 26) | (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
         bus.replies.push_back({id, f.data.left(4) + value.mid(offset, 4)});
     };
-    require(protocol.read(name) == "18364758544493064720" && sends == 3,
-            "经典 CAN 64 位分段与读超时重试错误");
+    require(protocol.read(name) == "18364758544493064720" && sends == 3, "经典 CAN 64 位分段与读超时重试错误");
     require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
 }
 
@@ -74,9 +71,7 @@ void flashTest(bool corrupt) {
     bool go = false;
     bus.onSend = [&](const Frame &f) {
         require(!f.ext && !f.fd, "引导协议必须使用标准帧");
-        auto ack = [&] {
-            bus.replies.push_back({f.id, QByteArray(1, char(0x79)).leftJustified(8, 0), false});
-        };
+        auto ack = [&] { bus.replies.push_back({f.id, QByteArray(1, char(0x79)).leftJustified(8, 0), false}); };
         switch (f.id) {
         case 0x128:
             require(f.data.toHex() == "7f", "同步错误");

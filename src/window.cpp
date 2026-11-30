@@ -157,9 +157,9 @@ Window::Window() {
     else
         QTimer::singleShot(1200, this, check);
     connect(&uiClock, &QTimer::timeout, this, [this] {
-        if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream &&
-            !flashing && !recording.isOpen() && !QApplication::activeModalWidget() &&
-            !QApplication::activePopupWidget() && updater.apply())
+        if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream && !flashing &&
+            !recording.isOpen() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget() &&
+            updater.apply())
             close();
     });
 
@@ -280,8 +280,7 @@ QWidget *Window::monitorPage() {
     auto grid = new QFormLayout;
     form->addLayout(grid);
     const QStringList keys = {"p", "v", "kp", "kd", "tau", "i", "rpm", "amps"};
-    const QStringList names = {"位置",           "速度",     "Kp",         "Kd",
-                               "输出力矩 (N·m)", "限流 (A)", "限速 (rpm)", "目标电流 (A)"};
+    const QStringList names = {"位置", "速度", "Kp", "Kd", "输出力矩 (N·m)", "限流 (A)", "限速 (rpm)", "目标电流 (A)"};
     for (int k = 0; k < keys.size(); k++) {
         auto box = new QDoubleSpinBox;
         box->setDecimals(4);
@@ -527,8 +526,8 @@ QJsonObject Window::values() const {
     return v;
 }
 bool Window::confirm(QString text) {
-    return QMessageBox::question(this, "确认操作", text, QMessageBox::Yes | QMessageBox::Cancel,
-                                 QMessageBox::Cancel) == QMessageBox::Yes;
+    return QMessageBox::question(this, "确认操作", text, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) ==
+           QMessageBox::Yes;
 }
 void Window::log(QString s) {
     notice->setText(s);
@@ -561,8 +560,7 @@ void Window::refresh() {
     actBtn->setEnabled(idle && function);
     backupBtn->setEnabled(idle);
     restoreBtn->setEnabled(idle);
-    flashBtn->setEnabled(ready && !legacy && !busy && !stream &&
-                         (recovery || current.value("axis").toInt(-1) == 1));
+    flashBtn->setEnabled(ready && !legacy && !busy && !stream && (recovery || current.value("axis").toInt(-1) == 1));
     for (auto b : findChildren<QPushButton *>())
         if (b->property("endpoint").isValid())
             b->setEnabled(idle && endpoints.contains(b->property("endpoint").toString()));
@@ -717,12 +715,10 @@ void Window::showEndpoints(QJsonArray list) {
                 box->addItem(unit.isEmpty() ? key : key + " (" + unit + ")", key);
         }
         rowOf[key] = row;
-        QString range =
-            o.contains("min") || o.contains("max")
-                ? QString("%1 … %2").arg(o["min"].toVariant().toString(), o["max"].toVariant().toString())
-                : "";
-        QStringList cols = {key, o["type"].toString(), o["access"].toString(), o["unit"].toString(), range,
-                            ""};
+        QString range = o.contains("min") || o.contains("max")
+                            ? QString("%1 … %2").arg(o["min"].toVariant().toString(), o["max"].toVariant().toString())
+                            : "";
+        QStringList cols = {key, o["type"].toString(), o["access"].toString(), o["unit"].toString(), range, ""};
         for (int j = 0; j < cols.size(); j++)
             table->setItem(row, j, new QTableWidgetItem(cols[j]));
         table->setRowHidden(row, !key.contains(filter->text(), Qt::CaseInsensitive));
@@ -757,19 +753,17 @@ void Window::handle(QJsonObject o) {
             send({{"op", "trace"}, {"enabled", true}}, false);
     } else if (e == "sample") {
         bool first = lastSample < 0;
-        const bool refreshControls = first || timer.elapsed() - lastSample >= 700 ||
-                                     o["axis"] != current["axis"] || o["fault"] != current["fault"];
+        const bool refreshControls = first || timer.elapsed() - lastSample >= 700 || o["axis"] != current["axis"] ||
+                                     o["fault"] != current["fault"];
         current = o;
         lastSample = timer.elapsed();
         status->setText("在线");
         if (first)
-            fields["p"]->setValue(o["pos"].toDouble() *
-                                  (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
+            fields["p"]->setValue(o["pos"].toDouble() * (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
         for (auto i = cards.begin(); i != cards.end(); ++i)
-            i.value()->setText(
-                o[i.key()].isDouble()
-                    ? QString::number(o[i.key()].toDouble(), 'f', i.key() == "pos" || i.key() == "iq" ? 3 : 2)
-                    : QString("—"));
+            i.value()->setText(o[i.key()].isDouble() ? QString::number(o[i.key()].toDouble(), 'f',
+                                                                       i.key() == "pos" || i.key() == "iq" ? 3 : 2)
+                                                     : QString("—"));
         const double sampleSeconds = o["sampleMs"].toDouble(lastSample) / 1000.;
         for (int i = 0; i < 2; i++)
             if (auto value = o[signalBox[i]->currentData().toString()]; value.isDouble())
@@ -795,18 +789,17 @@ void Window::handle(QJsonObject o) {
             table->item(rowOf[key], 5)->setText(o["value"].toString());
         log(key + " = " + o["value"].toString());
     } else if (e == "frame") {
-        raw->appendPlainText(QTime::currentTime().toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() +
-                             "   " + o["id"].toString().toUpper() + "   " + o["data"].toString());
+        raw->appendPlainText(QTime::currentTime().toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() + "   " +
+                             o["id"].toString().toUpper() + "   " + o["data"].toString());
         return;
     } else if (e == "backup") {
         QSaveFile file(backupPath);
         if (file.open(QIODevice::WriteOnly)) {
-            auto bytes = QJsonDocument(QJsonObject{{"format", "CBA03-config-1"},
-                                                   {"version", version->text()},
-                                                   {"values", o["values"]}})
-                             .toJson();
-            log(file.write(bytes) == bytes.size() && file.commit() ? "配置已备份：" + backupPath
-                                                                   : file.errorString());
+            auto bytes =
+                QJsonDocument(
+                    QJsonObject{{"format", "CBA03-config-1"}, {"version", version->text()}, {"values", o["values"]}})
+                    .toJson();
+            log(file.write(bytes) == bytes.size() && file.commit() ? "配置已备份：" + backupPath : file.errorString());
         } else
             log(file.errorString());
     } else if (e == "done") {

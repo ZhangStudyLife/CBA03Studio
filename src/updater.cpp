@@ -26,8 +26,7 @@ StudioRelease studioRelease(const QJsonObject &metadata, const QString &current)
     if (QVersionNumber::fromString(result.version) <= QVersionNumber::fromString(current))
         return {};
     result.filename = STUDIO_RELEASE_NAME "-" + tag + "-windows-x64.exe";
-    result.download =
-        QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/download/" + tag + "/" + result.filename);
+    result.download = QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/download/" + tag + "/" + result.filename);
     for (auto value : metadata.value("assets").toArray()) {
         auto asset = value.toObject();
         if (asset.value("name").toString() != result.filename)
@@ -77,7 +76,8 @@ void StudioUpdater::check() {
     if (active || staged)
         return;
     report("正在检查 GitHub 发布…");
-    auto r = request(QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/" STUDIO_RELEASE_NAME "-update.json"));
+    auto r = request(
+        QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/" STUDIO_RELEASE_NAME "-update.json"));
     auto *reply = active = network.get(r);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
