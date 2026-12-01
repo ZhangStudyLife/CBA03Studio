@@ -20,11 +20,11 @@ if(!$Dist){$Dist=Join-Path $PSScriptRoot 'dist'}
 $dist=[IO.Path]::GetFullPath($Dist)
 if($GsUsb -and (Test-Path (Join-Path $dist 'libdm_device.dll'))){throw 'Choose an empty gs_usb output directory.'}
 function Check-Result { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXITCODE)"} }
-cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DSTUDIO_GS_USB=$gsFlag" "-DSTUDIO_STRICT=$strictFlag" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
+cmake -S $PSScriptRoot -B $build -G Ninja "-DCMAKE_CXX_COMPILER=$QtBin/g++.exe" -DCMAKE_BUILD_TYPE=Release "-DDM_ROOT=$DmRoot" "-DSTUDIO_GS_USB=$gsFlag" "-DSTUDIO_STRICT=$strictFlag" -DBUILD_TESTING=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "-DCMAKE_PREFIX_PATH=$(Split-Path $QtBin)"
 Check-Result
 cmake --build $build --parallel 5
 Check-Result
-ctest --test-dir $build --output-on-failure
+ctest --test-dir $build --no-tests=error --output-on-failure --output-junit (Join-Path $build 'test-results.xml')
 Check-Result
 cmake --install $build --prefix $dist
 Check-Result
@@ -33,7 +33,9 @@ Check-Result
 Set-Content -LiteralPath (Join-Path $dist 'qt.conf') -Encoding ascii -Value '[Paths]', 'Prefix=.', 'Plugins=.'
 # Qt from MSYS2 also needs ICU, compression and font libraries. Follow the actual PE imports.
 $queue=[Collections.Generic.Queue[string]]::new()
-Get-ChildItem $dist -File -Recurse | Where-Object Extension -in '.dll','.exe' | ForEach-Object {$queue.Enqueue($_.FullName)}
+Get-ChildItem $dist | Where-Object Name -notin 'runtime','automation' | ForEach-Object {
+    if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -File -Recurse } else { $_ }
+} | Where-Object Extension -in '.dll','.exe' | ForEach-Object {$queue.Enqueue($_.FullName)}
 $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 while($queue.Count){
     $file=$queue.Dequeue()
@@ -50,4 +52,12 @@ while($queue.Count){
         }
     }
 }
+if ($env:CBA03_BUILD_PYTHON) {
+    & $env:CBA03_BUILD_PYTHON "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
+} else {
+    py -3.12 "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
+}
+Check-Result
+& "$dist/runtime/python.exe" -B -X utf8 "$PSScriptRoot/tests/automation_test.py" "$dist" "$build/tests/CBA03Link.exe"
+Check-Result
 Write-Output "$dist/CBA03Studio.exe"

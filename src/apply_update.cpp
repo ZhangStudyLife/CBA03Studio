@@ -10,6 +10,7 @@
 #include <winver.h>
 
 #include "version.h"
+#include "update_request.h"
 
 namespace fs = std::filesystem;
 
@@ -53,13 +54,13 @@ static bool matchesChannel(const fs::path &setup) {
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     int count = 0;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!argv || count != 4)
+    if (!argv)
         return 2;
-    const DWORD pid = wcstoul(argv[1], nullptr, 10);
-    fs::path app = argv[2], setup = argv[3];
+    const auto request = count == 4 ? updateRequest(argv[1], argv[2], argv[3]) : std::nullopt;
     LocalFree(argv);
-    if (!pid || !app.is_absolute() || !setup.is_absolute() || app.filename() != L"CBA03Studio.exe")
+    if (!request)
         return 2;
+    const auto &[pid, app, setup] = *request;
     if (HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
         auto result = WaitForSingleObject(parent, 60000);
         CloseHandle(parent);

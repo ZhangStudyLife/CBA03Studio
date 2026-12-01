@@ -63,6 +63,19 @@ void endpointTest() {
     require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
 }
 
+void narrowNodeTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.endpoints["config.can_id"] = {{"id", 5}, {"type", "uint8"}, {"access", "rw"}};
+    bus.onSend = [&](const Frame &f) {
+        auto type = (f.id >> 18) & 255;
+        auto id = (4u << 26) | (type << 18) | (254u << 10) | (7u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + char(7)});
+    };
+    require(protocol.write("config.can_id", "7") == "7" && protocol.node == 7,
+            "node ID readback with 8-bit descriptor");
+}
+
 void flashTest(bool corrupt) {
     SimulatedBus bus;
     const QByteArray image(385, 'x');
@@ -137,6 +150,7 @@ int main() {
     try {
         controlTest();
         endpointTest();
+        narrowNodeTest();
         flashTest(false);
         flashTest(true);
     } catch (const std::exception &e) {

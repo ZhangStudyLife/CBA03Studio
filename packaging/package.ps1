@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $version = (Get-Content -Raw (Join-Path $PSScriptRoot '../VERSION')).Trim()
 $distPath = (Resolve-Path -LiteralPath $Dist).Path
 $required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','Qt6Widgets.dll','platforms/qwindows.dll','libusb-1.0.dll')
+$required += @('runtime/python312.dll','runtime/python.exe','automation/cba03studio/__main__.py')
 $releaseName = 'CBA03Studio'
 if ($GsUsb) {
     $releaseName = 'CBA03Studio-gsusb'
@@ -42,6 +43,12 @@ $stem = "$releaseName-v$version-windows-x64"
 Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName
 if ($GsUsb) {
     $zip = Join-Path $outputPath "$stem-portable.zip"
-    Compress-Archive -Path (Join-Path $distPath '*') -DestinationPath $zip -Force
+    $temporaryZip = "$zip.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.Compression.ZipFile]::CreateFromDirectory($distPath, $temporaryZip)
+        Move-Item -LiteralPath $temporaryZip -Destination $zip -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryZip) { Remove-Item -LiteralPath $temporaryZip }
+    }
     Get-Item -LiteralPath $zip | Select-Object -ExpandProperty FullName
 }

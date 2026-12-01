@@ -65,6 +65,10 @@ function Test-Payload($Path) {
         throw 'Unexpected Damiao runtime state.'
     }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Studio.exe') '--self-test -platform windows'
+    $contract = & (Join-Path $Path 'CBA03Studio.exe') schema | ConvertFrom-Json
+    if ($LASTEXITCODE -or $contract.api_version -ne 1 -or !$contract.commands.bench) {
+        throw 'Installed Studio did not provide the automation contract.'
+    }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Link.exe') $null 2
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Apply.exe') $null 2
 }

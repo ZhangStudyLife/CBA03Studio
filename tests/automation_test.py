@@ -1,0 +1,111 @@
+"""Run against an installed distribution. Only the simulated worker receives CAN commands."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import cba03studio
+from cba03studio import transport
+from cba03studio.__main__ import main
+from cba03studio.api import serve
+
+DIST = Path(sys.argv.pop(1)).resolve()
+SIMULATOR = Path(sys.argv.pop(1)).resolve()
+
+
+class AutomationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if SIMULATOR.name != "CBA03Link.exe" or SIMULATOR.parent.name != "tests" or not SIMULATOR.is_file():
+            raise RuntimeError("Expected the CMake tests/simulated_link executable")
+        cls.patch = patch.object(transport, "INSTALL", SIMULATOR.parent)
+        cls.patch.start()
+        cls.addClassCleanup(cls.patch.stop)
+
+    def exe(self, *args, check=True):
+        return subprocess.run([str(DIST / "CBA03Studio.exe"), *args], capture_output=True, encoding="utf-8",
+                              check=check, timeout=25, cwd=DIST.parent)
+
+    def test_executable_discovery(self):
+        contract = json.loads(self.exe("schema").stdout)
+        self.assertEqual(contract["api_version"], 1)
+        self.assertTrue({"bench", "api", "script", "session", "scan", "shell", "liveplotter", "restore"}
+                        <= contract["commands"].keys())
+        self.assertIn("--profile", self.exe("bench", "--help").stdout)
+        self.assertIn("schema", self.exe("--help").stdout)
+        self.assertNotEqual(self.exe("unknown-command", check=False).returncode, 0)
+        invalid = subprocess.run([str(DIST / "CBA03Studio.exe"), "api"], input='{"id":5,"method":"unknown"}\n',
+                                 capture_output=True, encoding="utf8", check=True, timeout=10)
+        self.assertEqual(json.loads(invalid.stdout)["id"], 5)
+        self.assertIn("error", json.loads(invalid.stdout))
+
+    def test_standalone_python(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "用户 script.py"
+            script.write_text("import cba03studio, rmc, IPython, tkinter, matplotlib.backends.backend_tkagg, sys\n"
+                              "assert tkinter.Tcl().eval('info patchlevel')\n"
+                              "print(cba03studio.API_VERSION, sys.argv[1])", encoding="utf-8")
+            self.assertEqual(self.exe("script", str(script), "两个 节点").stdout.strip(), "1 两个 节点")
+
+    def test_multi_node_requests(self):
+        messages = [{"id": 1, "method": "set", "node": 2, "params": {"name": "config.gr", "value": 8}},
+                    {"id": 2, "method": "get", "node": 1, "params": {"name": "config.gr"}},
+                    {"id": 3, "method": "get", "node": 2, "params": {"name": "config.gr"}},
+                    {"id": 4, "method": "get", "params": {"name": "missing"}},
+                    {"id": 5, "method": "get", "node": 2, "params": {"name": "config.can_id"}}]
+        stream = StringIO("invalid\n" + "\n".join(map(json.dumps, messages)))
+        output = StringIO()
+        with patch.object(transport.subprocess, "Popen", wraps=subprocess.Popen) as open_worker:
+            serve(stream, output)
+            self.assertEqual(open_worker.call_count, 1)
+        results = list(map(json.loads, output.getvalue().splitlines()))
+        self.assertIn("error", results[0])
+        self.assertEqual([r["result"] for r in results[1:4]], [8, 9, 8])
+        self.assertIn("error", results[4])
+        self.assertEqual(results[5], {"id": 5, "result": 2})
+
+    def test_rmc_commands_over_fd(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--can-id", "2", "get", "config.can_id", "--fd"]), 0)
+        self.assertEqual(output.getvalue().strip(), "2")
+        with cba03studio.connect(node_id=2, fd=True) as dev:
+            self.assertEqual(dev.config.gr, 9)
+
+    def test_bench(self):
+        self.assertFalse(cba03studio.bench()["enabled"])
+        for profile in ("hold", "sine", "step"):
+            with self.subTest(profile=profile):
+                output = StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(main(["bench", "--enable", "--profile", profile, "--duration", ".16",
+                                           "--rate", "40", "--json"]), 0)
+                report = json.loads(output.getvalue())
+                self.assertGreater(report["samples"], 0)
+                self.assertGreater(report["servo"]["sent"], 0)
+                self.assertGreaterEqual(report["max_abs_error_rad"], report["mean_abs_error_rad"])
+        with self.assertRaises(ValueError):
+            cba03studio.bench(duration=float("nan"))
+
+    def test_feedback_timeout_returns_to_idle(self):
+        from rmc.device import Device
+        from rmc.errors import EpError
+        from rmc.realtime import CyberBeastMaster
+        calls = []
+        call = Device.call
+        def record(dev, name, **kwargs):
+            calls.append(name)
+            return call(dev, name, **kwargs)
+        with patch.object(Device, "call", record), patch.object(CyberBeastMaster, "state", return_value=None):
+            with self.assertRaisesRegex(EpError, "feedback"):
+                cba03studio.bench(enable=True, duration=1)
+        self.assertEqual(calls[-1], "action.idle_mode")
+
+
+if __name__ == "__main__":
+    unittest.main()

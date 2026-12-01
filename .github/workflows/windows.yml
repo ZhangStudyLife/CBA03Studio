@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
-      - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' | xargs -0 clang-format --dry-run --Werror
+      - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' | xargs -0 clang-format --dry-run --Werror
 
   build:
     name: Windows build and analysis
@@ -47,23 +47,53 @@ jobs:
           if ($version -ne '1.1.0' -and $env:SIGNPATH_ENABLED -ne 'true') {
             throw 'Production signing must be enabled after the initial gs_usb preview.'
           }
+      - uses: actions/setup-python@v7
+        id: automation-python
+        with:
+          python-version: '3.12.10'
+          architecture: x64
       - uses: ./.github/actions/ucrt64
         id: toolchain
-      - name: Build and test
+      - name: Build and test the factory backend
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          CBA03_BUILD_PYTHON: ${{ steps.automation-python.outputs.python-path }}
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'dm-device-sdk'
+          git init -q $sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $sdk fetch --depth=1 https://gitee.com/kit-miao/dm-device-sdk.git 8fb973a53f725800b3fcdbbd659b20ca005e452a
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $sdk checkout -q --detach FETCH_HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build.ps1 -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot $sdk -Dist (Join-Path $env:RUNNER_TEMP 'factory-runtime')
+      - name: Build and test gs_usb
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          CBA03_BUILD_PYTHON: ${{ steps.automation-python.outputs.python-path }}
         run: ./build.ps1 -GsUsb -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -Dist dist
+      - name: Preserve Windows test results
+        if: ${{ !cancelled() && hashFiles('build/*/test-results.xml') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-test-results
+          path: build/*/test-results.xml
+          if-no-files-found: error
       - name: Check first-party C++ with cppcheck
         shell: pwsh
         run: |
           $root = $PWD.Path.Replace('\','/')
-          $project = @(Get-Content build/gsusb-cmake/compile_commands.json -Raw | ConvertFrom-Json |
-              Where-Object { $_.file.Replace('\','/') -like "$root/src/*.cpp" -or
-                             $_.file.Replace('\','/') -like "$root/tests/*.cpp" })
-          if (!$project.Count) { throw 'No project C++ translation units found.' }
-          ConvertTo-Json -InputObject $project -Depth 6 | Set-Content build/gsusb-cmake/first-party.json
-          cppcheck --project=build/gsusb-cmake/first-party.json --error-exitcode=1
+          foreach ($buildDir in 'build/cmake','build/gsusb-cmake') {
+            $project = @(Get-Content "$buildDir/compile_commands.json" -Raw | ConvertFrom-Json |
+                Where-Object { $_.file.Replace('\','/') -like "$root/src/*.cpp" -or
+                               $_.file.Replace('\','/') -like "$root/tests/*.cpp" })
+            if (!$project.Count) { throw "No first-party sources in $buildDir." }
+            ConvertTo-Json -InputObject $project -Depth 6 | Set-Content "$buildDir/first-party.json"
+            cppcheck "--project=$buildDir/first-party.json" --error-exitcode=1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Install the pinned Inno Setup compiler
         shell: pwsh
         run: |

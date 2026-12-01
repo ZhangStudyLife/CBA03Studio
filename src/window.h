@@ -1,5 +1,6 @@
 #pragma once
 #include "plot.h"
+#include "link_ipc.h"
 #include "updater.h"
 #include <QtWidgets>
 class Window : public QMainWindow {
@@ -10,14 +11,16 @@ class Window : public QMainWindow {
     void closeEvent(QCloseEvent *) override;
 
   private:
+    friend class WindowTest;
+    void buildWorkspace();
+    void setStatus(const QString &text, const QString &tone = {});
     StudioUpdater updater{this};
     QCheckBox *autoUpdate;
     QLabel *updateStatus;
     QWidget *settingsPage();
-    QProcess worker;
+    LinkProcess worker;
     QTimer pulse, uiClock;
     QElapsedTimer timer;
-    QByteArray incoming;
     bool fatalReported = false, unknownMitRange = false, legacy = false;
     QComboBox *protocolBox, *legacyOp;
     QDoubleSpinBox *legacyA, *legacyB;
@@ -25,10 +28,10 @@ class Window : public QMainWindow {
     QPushButton *legacySend;
     QLabel *legacyALabel, *legacyBLabel;
     QCheckBox *group;
-    QWidget *legacyPage();
+    QWidget *legacyCommands();
     QComboBox *mitRange, *speedBox, *modeBox, *signalBox[2];
     QSpinBox *node;
-    QPushButton *scan, *link, *start, *apply, *stop, *estop;
+    QPushButton *scan, *link, *start, *usePosition, *apply, *stop, *estop;
     QLabel *status, *version, *state, *notice, *limitsText;
     QMap<QString, QLabel *> cards;
     QMap<QString, QDoubleSpinBox *> fields;
@@ -60,6 +63,7 @@ class Window : public QMainWindow {
     void action(QString name);
     void showEndpoints(QJsonArray);
     void recordToggle();
+    void startRecording(const QString &path);
     bool confirm(QString message);
     QWidget *monitorPage();
     QWidget *parameterPage();

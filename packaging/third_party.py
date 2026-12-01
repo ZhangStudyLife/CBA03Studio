@@ -60,7 +60,9 @@ def main():
     root = prefix.parent
     dist = args.dist.resolve()
     sources = args.sources.resolve()
-    runtime = {path.relative_to(dist).as_posix(): path for path in dist.rglob("*.dll")}
+    # The CPython distribution and PyPI wheels carry their own license files in runtime/.
+    runtime = {path.relative_to(dist).as_posix(): path for path in dist.rglob("*.dll")
+               if path.relative_to(dist).parts[0] != "runtime"}
     if "libusb-1.0.dll" not in runtime:
         raise RuntimeError("The gs_usb release requires dynamically linked libusb")
     wanted = {path.name.lower() for path in runtime.values()}
