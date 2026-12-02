@@ -103,7 +103,10 @@ void Session::poll() {
             return;
         proto.send(4, 0x20, QByteArray(1, 0) + be16(it.key()) + char(4) + be32(0), 0);
     }
-    if (now - linkStart > 2500ms) {
+    // Discovery and descriptor reads can take longer than the first telemetry timeout.
+    if (pollStart == Clock::time_point{})
+        pollStart = now;
+    if (now - pollStart > 2500ms) {
         for (int key : types)
             require(received.contains(key) && now - received[key] < 1800ms,
                     QString("查询 0x%1 无新回包，请检查电机与总线").arg(key, 2, 16));

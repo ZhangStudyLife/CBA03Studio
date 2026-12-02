@@ -8,7 +8,7 @@ class Session {
     Session(BufferedChannel &bus, int node, bool fd, std::atomic_bool &exitFlag, const std::atomic_bool &cancelFlag,
             Publish publish);
     Protocol proto;
-    Clock::time_point linkStart = Clock::now(), heartbeat{}, lastDrive{};
+    Clock::time_point pollStart{}, heartbeat{}, lastDrive{};
     int axis = -1, faultSummary = -1;
     bool driving = false, ownsMotor = false, boot = false, legacy = false;
     void connectMotor(QByteArray versionReply = {});
