@@ -16,6 +16,8 @@ if ($GsUsb) {
     if (Test-Path -LiteralPath (Join-Path $distPath 'libdm_device.dll')) {
         throw 'The gs_usb release cannot contain the Damiao SDK.'
     }
+} else {
+    $required += @('libdm_device.dll','LICENSE','THIRD_PARTY_LICENSES.md','licenses/libusb.txt','licenses/inno-setup.txt')
 }
 foreach ($name in $required) {
     if (!(Test-Path -LiteralPath (Join-Path $distPath $name) -PathType Leaf)) { throw "Missing release file: $name" }

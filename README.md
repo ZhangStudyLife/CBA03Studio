@@ -8,7 +8,7 @@
 
 ## 下载与自动更新
 
-当前 [GitHub 正式版](https://github.com/ZhangStudyLife/CBA03Studio/releases/latest) 使用达妙原厂固件，是 main 的稳定更新渠道。后续原厂 DLL 安装包的公开分发等待 SDK 授权核实。gs_usb 分支使用独立安装目录，可从对应 Actions 运行下载测试产物。
+当前 [GitHub 正式版](https://github.com/ZhangStudyLife/CBA03Studio/releases/latest) 适用于达妙原厂适配器固件。完整安装包随附 DM_DeviceSDK 1.1.0 运行库和 Studio 自动化环境。gs_usb 使用独立安装目录，可从对应 Actions 运行下载测试产物。
 
 首次支持自动更新的版本为 1.0.0。开启自动更新后，程序在启动时和运行期间每 6 小时检查一次 GitHub 稳定版。它核对发布包的名称、字节数和 Release 更新清单中的 SHA-256，再等待电机断开、采集和固件操作结束、对话框关闭后安装并重新启动。设置里可以关闭自动更新。升级保留原程序路径和用户设置。
 
@@ -69,11 +69,11 @@ gs_usb 构建需要对应工具链的 Qt6 和 libusb。Windows CI 中的 MSYS2 �
 
 ## CI 与发布
 
-向 main 和 gs_usb 提交 PR 时运行格式检查、原厂与 gs_usb 后端严格编译、单元和集成测试、cppcheck、CodeQL 和 Windows 打包冒烟。CI 从厂家仓库获取固定版本的原厂 SDK，原厂运行时仅用于该次验证。测试结果以 JUnit XML 作为 Actions 产物保存。公共改动先合入 main，再同步到 gs_usb。
+向 main 和 gs_usb 提交 PR 时运行格式检查、两个后端的严格编译、单元与集成测试、cppcheck、CodeQL 和 Windows 安装包测试。CI 从厂家仓库取得固定版本的 SDK，核对原厂安装包所含运行库。测试结果以 JUnit XML 作为 Actions 产物保存。
 
-预览版更新 VERSION 和 CHANGELOG.md 后，从 gs_usb 提交打 gsusb-vX.Y.Z 标签。CI 上传并复验安装 EXE、免安装 ZIP、SHA256SUMS.txt 和对应第三方源码，生成待确认的预发行草稿。实机验收后可手动公开为预发行版。vX.Y.Z 稳定版的公开发布等待达妙 SDK 再分发授权。
+更新 VERSION 和 CHANGELOG.md 后，在 main 上打 vX.Y.Z 标签。CI 在两个渠道的安装测试通过后核对安装器、第三方源码和 OTA 清单，再公开原厂稳定版。gs_usb 的 gsusb-vX.Y.Z 标签生成独立的预发行草稿。
 
-项目自有源码和素材采用 [MIT](LICENSE)。随安装包和 ZIP 附带 THIRD_PARTY_LICENSES.md 和完整许可文件。对应源码和替换 Qt、libusb 的方法见 [运行时许可说明](packaging/RUNTIME-LICENSES.md)。原厂 SDK 由原厂构建用户自行取得。
+项目自有源码和素材采用 [MIT](LICENSE)。第三方运行库的来源及许可见安装目录中的 THIRD_PARTY_LICENSES.md 和 licenses 目录。对应源码和替换 Qt、libusb 的方法见 [运行时许可说明](packaging/RUNTIME-LICENSES.md)。
 
 ## Code signing policy
 
