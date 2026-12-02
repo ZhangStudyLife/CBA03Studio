@@ -28,8 +28,19 @@ int main() {
         s.poll();
         require(bus.sent.isEmpty(), "cancelled poll sent a frame");
         interrupted = false;
+        RecordingBus silentBus([] { return false; });
+        Session silent(silentBus, 3, true, ended, interrupted, [](QString, QJsonObject) {});
+        silent.poll();
+        // One session is still handshaking while the other is already waiting for replies.
+        QThread::msleep(2600);
         s.poll();
         require(bus.sent.size() == 7 && events.count("frame") == 7, "watch duplicated or query not traced");
+        try {
+            silent.poll();
+            return 3;
+        } catch (const std::runtime_error &e) {
+            require(QString::fromUtf8(e.what()).contains("0x41"), "missing telemetry should time out");
+        }
         auto last = bus.sent.last();
         require(last.data.toHex() == "00000b0400000000", "wrong endpoint on wire");
         s.boot = true;

@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
                 try {
                     session.runCommand(c);
                     if (c["op"] != "pulse") {
-                        session.linkStart = Clock::now();
+                        session.pollStart = {};
                         output("done", {{"op", c["op"]}});
                     }
                 } catch (const std::exception &e) {
