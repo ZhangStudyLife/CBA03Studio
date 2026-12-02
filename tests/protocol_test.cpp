@@ -76,6 +76,43 @@ void narrowNodeTest() {
             "node ID readback with 8-bit descriptor");
 }
 
+void descriptorResumeTest(bool changed) {
+    SimulatedBus bus;
+    Protocol protocol{bus, 2, 0, false};
+    const QByteArray json = R"([{"id":1,"name":"config.can_id"}])";
+    const quint32 replyId = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+    int requests = 0;
+    auto chunk = [&](int offset) {
+        QByteArray data(2, 0);
+        qToLittleEndian(quint16(offset), data.data());
+        bus.replies.push_back({replyId, data + json.mid(offset, 6).leftJustified(6, 0)});
+    };
+    bus.onSend = [&](const Frame &f) {
+        const int offset = int(qFromLittleEndian<quint32>(f.data));
+        require(++requests <= 2 && offset == (requests == 1 ? 0 : 6), "unexpected descriptor resume offset");
+        if (requests == 2) {
+            chunk(18); // Still arriving from the previous request after the receive queue was flushed.
+            chunk(0);  // The first JSON chunk also starts with two zero bytes.
+        }
+        QByteArray meta(8, 0);
+        qToLittleEndian(quint32(json.size()), meta.data() + 2);
+        qToLittleEndian(quint16(descriptorCrc(json) + (changed && requests == 2)), meta.data() + 6);
+        bus.replies.push_back({replyId, meta});
+        for (int i = offset; i < json.size(); i += 6)
+            if (requests != 1 || i != 6)
+                chunk(i);
+    };
+    try {
+        protocol.describe();
+    } catch (const std::runtime_error &e) {
+        if (!changed)
+            throw;
+        require(QString::fromUtf8(e.what()).contains("端点表长度或版本发生变化"), "wrong descriptor error");
+        return;
+    }
+    require(!changed && requests == 2 && protocol.endpoints.contains("config.can_id"), "descriptor resume failed");
+}
+
 void flashTest(bool corrupt) {
     SimulatedBus bus;
     const QByteArray image(385, 'x');
@@ -151,6 +188,8 @@ int main() {
         controlTest();
         endpointTest();
         narrowNodeTest();
+        descriptorResumeTest(false);
+        descriptorResumeTest(true);
         flashTest(false);
         flashTest(true);
     } catch (const std::exception &e) {

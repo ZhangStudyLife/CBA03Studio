@@ -44,11 +44,20 @@ void Protocol::describe() {
         qToLittleEndian(quint32(json.size()), b.data());
         bus.flush();
         send(4, 0x24, b);
-        auto meta = receive(0x25, -1, 2500).data;
-        require(meta.size() >= 8 && meta.startsWith(QByteArray(2, 0)), "描述符元数据无效");
+        // In-flight chunks can follow a new request. Even the first JSON chunk has offset zero.
+        auto meta =
+            bus.wait(
+                   [&](const Frame &f) {
+                       if (!isReply(f, 0x25, -1) || f.data.size() < 8 || qFromLittleEndian<quint16>(f.data) != 0)
+                           return false;
+                       auto length = qFromLittleEndian<quint32>(f.data.constData() + 2);
+                       return length > 16 && length <= 65536;
+                   },
+                   2500)
+                .data;
         int n = int(qFromLittleEndian<quint32>(meta.data() + 2));
         quint16 c = qFromLittleEndian<quint16>(meta.data() + 6);
-        require(n > 16 && n <= 65536 && (!total || (n == total && c == crc)), "端点表长度或版本发生变化");
+        require(!total || (n == total && c == crc), "端点表长度或版本发生变化");
         total = n;
         crc = c;
     };
