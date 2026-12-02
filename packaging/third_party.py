@@ -53,16 +53,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, required=True)
     parser.add_argument("--dist", type=Path, required=True)
-    parser.add_argument("--gsusb", type=Path, required=True)
+    adapter = parser.add_mutually_exclusive_group(required=True)
+    adapter.add_argument("--gsusb", type=Path)
+    adapter.add_argument("--factory-sdk", type=Path)
     parser.add_argument("--sources", type=Path, required=True)
     args = parser.parse_args()
     prefix = args.prefix.resolve()
     root = prefix.parent
     dist = args.dist.resolve()
     sources = args.sources.resolve()
-    runtime = {path.relative_to(dist).as_posix(): path for path in dist.rglob("*.dll")}
+    # The CPython distribution and PyPI wheels carry their own license files in runtime/.
+    runtime = {path.relative_to(dist).as_posix(): path for path in dist.rglob("*.dll")
+               if path.relative_to(dist).parts[0] != "runtime"}
     if "libusb-1.0.dll" not in runtime:
-        raise RuntimeError("The gs_usb release requires dynamically linked libusb")
+        raise RuntimeError("Studio requires dynamically linked libusb")
+    if args.factory_sdk:
+        for name, source in (("libdm_device.dll", "C&C++/lib/v1.1.0/windows/mingw/libdm_device.dll"),
+                             ("libusb-1.0.dll", "Python/demo/libusb-1.0.dll")):
+            if not filecmp.cmp(runtime.pop(name), args.factory_sdk / source, shallow=False):
+                raise RuntimeError(f"{name} differs from the pinned vendor SDK")
     wanted = {path.name.lower() for path in runtime.values()}
     packages = {}
     owners = {}
@@ -101,6 +110,7 @@ def main():
         shipped[name].append(static_runtime)
 
     licenses = dist / "licenses"
+    licenses.mkdir(exist_ok=True)
     repo = Path(__file__).resolve().parent.parent
     shutil.copyfile(repo / "LICENSE", dist / "LICENSE")
     shutil.copyfile(repo / "packaging/RUNTIME-LICENSES.md", licenses / "RUNTIME-LICENSES.md")
@@ -135,10 +145,15 @@ def main():
             "",
         ])
 
-    pin = subprocess.check_output(["git", "-C", str(args.gsusb), "rev-parse", "HEAD"], text=True).strip()
+    pin = subprocess.check_output(["git", "-C", str(args.gsusb or args.factory_sdk), "rev-parse", "HEAD"], text=True).strip()
+    if args.gsusb:
+        notes.extend(["## gsusb-canfd (MIT)", "", f"- Linked into CBA03Link.exe at commit {pin}.",
+                      "- License: licenses/gsusb-canfd.txt", ""])
+    else:
+        notes.extend(["## Damiao DM_DeviceSDK 1.1.0", "", "- Vendor runtime: libdm_device.dll.",
+                      f"- SDK: https://gitee.com/kit-miao/dm-device-sdk/tree/{pin}",
+                      "- The SDK also supplies libusb-1.0.dll (libusb 1.0.29); see licenses/libusb.txt.", ""])
     notes.extend([
-        "## gsusb-canfd (MIT)", "", f"- Linked into CBA03Link.exe at commit {pin}.",
-        "- License: licenses/gsusb-canfd.txt", "",
         "## Inno Setup 6.7.4 (installer and uninstaller stubs)", "",
         f"- Source: {INNO_SOURCE}", "- License: licenses/inno-setup.txt", "",
     ])
@@ -153,8 +168,14 @@ def main():
         with zipfile.ZipFile(folder / "inno-setup-6.7.4.zip") as inno:
             license_name = next(name for name in inno.namelist() if name.lower().endswith("/license.txt"))
             (licenses / "inno-setup.txt").write_bytes(inno.read(license_name))
-        subprocess.run(["git", "-C", str(args.gsusb), "archive", "--format=zip",
-                        "--prefix=gsusb-canfd/", "--output", str(folder / f"gsusb-canfd-{pin}.zip"), pin], check=True)
+        if args.gsusb:
+            subprocess.run(["git", "-C", str(args.gsusb), "archive", "--format=zip",
+                            "--prefix=gsusb-canfd/", "--output", str(folder / f"gsusb-canfd-{pin}.zip"), pin], check=True)
+        else:
+            libusb = folder / "libusb-1.0.29.zip"
+            download("https://github.com/libusb/libusb/archive/refs/tags/v1.0.29.zip", libusb)
+            with zipfile.ZipFile(libusb) as archive:
+                (licenses / "libusb.txt").write_bytes(archive.read("libusb-1.0.29/COPYING"))
         with zipfile.ZipFile(sources, "w") as bundle:
             for path in sorted(folder.iterdir()):
                 bundle.write(path, path.name)

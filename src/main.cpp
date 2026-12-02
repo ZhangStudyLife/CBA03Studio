@@ -2,8 +2,39 @@
 #include "version.h"
 #include "window.h"
 #include <windows.h>
+#include <cstdio>
+#include <vector>
+
+namespace {
+int automation(const QStringList &args) {
+    auto runtime = QCoreApplication::applicationDirPath() + "/runtime/";
+    QLibrary python(runtime + "python312.dll");
+    auto run = reinterpret_cast<int (*)(int, wchar_t **)>(python.resolve("Py_Main"));
+    if (!run) {
+        std::fprintf(stderr, "Studio CLI runtime unavailable: %s\n", qPrintable(python.errorString()));
+        return 1;
+    }
+    QStringList command{runtime + "python.exe", "-B", "-X", "utf8", "-m", "cba03studio"};
+    command.append(args);
+    std::vector<std::wstring> wide;
+    for (const auto &arg : command)
+        wide.push_back(arg.toStdWString());
+    std::vector<wchar_t *> argv;
+    for (auto &arg : wide)
+        argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    return run(int(wide.size()), argv.data());
+}
+} // namespace
 
 int main(int argc, char **argv) {
+    if (argc > 1 && qstrcmp(argv[1], "--self-test") && qstrcmp(argv[1], "--update-failed") &&
+        qstrcmp(argv[1], "-platform")) {
+        QCoreApplication cli(argc, argv);
+        CreateMutexW(nullptr, FALSE, L"CBA03Studio.Gui");
+        return automation(cli.arguments().mid(1));
+    }
+    FreeConsole();
     QApplication app(argc, argv);
     const bool selfTest = app.arguments().contains("--self-test");
     if (selfTest) {

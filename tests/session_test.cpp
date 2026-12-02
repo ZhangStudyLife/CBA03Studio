@@ -1,0 +1,57 @@
+#include "session.h"
+#include <iostream>
+
+class RecordingBus final : public BufferedChannel {
+  public:
+    using BufferedChannel::BufferedChannel;
+    QList<Frame> sent;
+    void send(Frame f) override {
+        sent.append(f);
+        if (observeTx)
+            observeTx(f);
+    }
+    void speed(int, int) override {}
+};
+
+int main() {
+    try {
+        std::atomic_bool ended = false, interrupted = false;
+        RecordingBus bus([] { return false; });
+        QList<QString> events;
+        Session s(bus, 3, true, ended, interrupted, [&](QString event, QJsonObject) { events.append(event); });
+        s.proto.endpoints["telemetry.test"] = {{"id", 11}, {"type", "float"}, {"access", "r"}};
+        auto idleBudget = s.pollInterval(50000);
+        s.runCommand({{"op", "watch"}, {"names", QJsonArray{"telemetry.test", "telemetry.test", "config.gr"}}});
+        require(s.pollInterval(50000) > idleBudget, "watch not included in bus load budget");
+        s.runCommand({{"op", "trace"}, {"enabled", true}});
+        interrupted = true;
+        s.poll();
+        require(bus.sent.isEmpty(), "cancelled poll sent a frame");
+        interrupted = false;
+        s.poll();
+        require(bus.sent.size() == 7 && events.count("frame") == 7, "watch duplicated or query not traced");
+        auto last = bus.sent.last();
+        require(last.data.toHex() == "00000b0400000000", "wrong endpoint on wire");
+        s.boot = true;
+        bus.sent.clear();
+        for (auto op : {"read", "start", "update"}) {
+            try {
+                s.runCommand({{"op", op}});
+                return 2;
+            } catch (const std::runtime_error &e) {
+                require(QString::fromUtf8(e.what()).contains("Bootloader"), "incorrect boot mode guard");
+            }
+        }
+        require(bus.sent.isEmpty(), "application command on boot channel");
+        s.boot = false;
+        s.runCommand({{"op", "estop"}});
+        require(((bus.sent.last().id >> 10) & 255) == 255 && ((bus.sent.last().id >> 18) & 255) == 0xc0,
+                "broadcast stop address");
+        s.legacy = true;
+        s.runCommand({{"op", "stop"}});
+        require(!bus.sent.last().ext && bus.sent.last().data.toHex() == "02", "legacy stop encoding");
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

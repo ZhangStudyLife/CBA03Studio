@@ -1,18 +1,18 @@
-#pragma once
-#include "buffered_channel.h"
+#include "adapter_channel.h"
 #include "can_rates.h"
 #include <canfd/device.hpp>
 #include <chrono>
 #include <thread>
 
-class GsUsbChannel final : public BufferedChannel {
+namespace {
+class GsUsbChannel final : public AdapterChannel {
     canfd::CanFdBus bus;
     canfd::AdapterInfo adapter;
     std::jthread reader;
 
   public:
-    using BufferedChannel::BufferedChannel;
-    int open(int nominal, int data, bool detectApp = false, int savedRate = 0) {
+    using AdapterChannel::AdapterChannel;
+    int open(int nominal, int data, bool detectApp, int savedRate) override {
         const auto devices = canfd::scanAdapters(0x1d50, 0x606f);
         require(devices.size() == 1, "请连接一块已切换 gs_usb 固件的单路 USB2CANFD");
         adapter = devices.front();
@@ -66,7 +66,7 @@ class GsUsbChannel final : public BufferedChannel {
         if (observeTx)
             observeTx(f);
     }
-    void shutdown() {
+    void shutdown() override {
         if (reader.joinable()) {
             reader.request_stop();
             reader.join();
@@ -74,3 +74,7 @@ class GsUsbChannel final : public BufferedChannel {
         bus.close();
     }
 };
+} // namespace
+std::unique_ptr<AdapterChannel> makeAdapter(std::function<bool()> cancel) {
+    return std::make_unique<GsUsbChannel>(std::move(cancel));
+}

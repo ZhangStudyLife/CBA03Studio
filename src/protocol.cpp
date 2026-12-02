@@ -169,7 +169,7 @@ QString Protocol::write(const QString &name, const QString &value) {
     require(type != "function" && type != "void" && o["access"].toString().contains('w'), "端点不可写入");
     auto data = encodeValue(type, value);
     auto id = be16(o["id"].toInt());
-    const int newNode = name == "config.can_id" ? int(qFromLittleEndian<qint32>(data.constData())) : node;
+    const int newNode = name == "config.can_id" ? decodeValue(type, data).toInt() : node;
     require(newNode >= 1 && newNode <= 127, "节点号须为 1 至 127");
     auto header = id + char(data.size());
     if (!fd && data.size() > 4) {

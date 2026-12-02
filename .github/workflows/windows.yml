@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
-      - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' | xargs -0 clang-format --dry-run --Werror
+      - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' | xargs -0 clang-format --dry-run --Werror
 
   build:
     name: Windows build and analysis
@@ -39,7 +39,10 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           if ($env:GITHUB_REF_TYPE -ne 'tag') { return }
           if ($env:GITHUB_REF_NAME -like 'v*') {
-            throw 'Stable Damiao releases are on hold pending SDK redistribution permission.'
+            if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Stable tag must match VERSION' }
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE) { throw 'Stable tag must point to a commit on main' }
+            return
           }
           if ($env:GITHUB_REF_NAME -cne "gsusb-v$version") { throw 'gs_usb tag must match VERSION' }
           git merge-base --is-ancestor HEAD origin/gs_usb
@@ -47,23 +50,53 @@ jobs:
           if ($version -ne '1.1.0' -and $env:SIGNPATH_ENABLED -ne 'true') {
             throw 'Production signing must be enabled after the initial gs_usb preview.'
           }
+      - uses: actions/setup-python@v7
+        id: automation-python
+        with:
+          python-version: '3.12.10'
+          architecture: x64
       - uses: ./.github/actions/ucrt64
         id: toolchain
-      - name: Build and test
+      - name: Build and test the factory backend
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          CBA03_BUILD_PYTHON: ${{ steps.automation-python.outputs.python-path }}
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'dm-device-sdk'
+          git init -q $sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $sdk fetch --depth=1 https://gitee.com/kit-miao/dm-device-sdk.git 8fb973a53f725800b3fcdbbd659b20ca005e452a
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $sdk checkout -q --detach FETCH_HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build.ps1 -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot $sdk -Dist (Join-Path $env:RUNNER_TEMP 'factory-runtime')
+      - name: Build and test gs_usb
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          CBA03_BUILD_PYTHON: ${{ steps.automation-python.outputs.python-path }}
         run: ./build.ps1 -GsUsb -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -Dist dist
+      - name: Preserve Windows test results
+        if: ${{ !cancelled() && hashFiles('build/*/test-results.xml') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-test-results
+          path: build/*/test-results.xml
+          if-no-files-found: error
       - name: Check first-party C++ with cppcheck
         shell: pwsh
         run: |
           $root = $PWD.Path.Replace('\','/')
-          $project = @(Get-Content build/gsusb-cmake/compile_commands.json -Raw | ConvertFrom-Json |
-              Where-Object { $_.file.Replace('\','/') -like "$root/src/*.cpp" -or
-                             $_.file.Replace('\','/') -like "$root/tests/*.cpp" })
-          if (!$project.Count) { throw 'No project C++ translation units found.' }
-          ConvertTo-Json -InputObject $project -Depth 6 | Set-Content build/gsusb-cmake/first-party.json
-          cppcheck --project=build/gsusb-cmake/first-party.json --error-exitcode=1
+          foreach ($buildDir in 'build/cmake','build/gsusb-cmake') {
+            $project = @(Get-Content "$buildDir/compile_commands.json" -Raw | ConvertFrom-Json |
+                Where-Object { $_.file.Replace('\','/') -like "$root/src/*.cpp" -or
+                               $_.file.Replace('\','/') -like "$root/tests/*.cpp" })
+            if (!$project.Count) { throw "No first-party sources in $buildDir." }
+            ConvertTo-Json -InputObject $project -Depth 6 | Set-Content "$buildDir/first-party.json"
+            cppcheck "--project=$buildDir/first-party.json" --error-exitcode=1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Install the pinned Inno Setup compiler
         shell: pwsh
         run: |
@@ -163,20 +196,28 @@ jobs:
             out/CBA03Studio-gsusb-v*-windows-x64-portable.zip
             out/CBA03Studio-gsusb-v*-third-party-source.zip
           if-no-files-found: error
-      - name: Build a factory channel fixture without the SDK
+      - name: Package the factory installer with the pinned SDK runtime
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
-          $fixture = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'factory-fixture')).FullName
-          $output = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'update-smoke-fixtures')).FullName
-          Set-Content -LiteralPath (Join-Path $fixture 'studio-channel.txt') -Value 'CBA03Studio' -Encoding ascii
-          Set-Content -LiteralPath (Join-Path $fixture 'CBA03Studio.exe') -Value 'Test fixture' -Encoding ascii
-          & $env:CBA03_ISCC /Qp "/DStudioVersion=$version" "/DDistPath=$fixture" "/DOutputPath=$output" /Ffactory-channel-fixture ./packaging/studio.iss
+          $dist = Join-Path $env:RUNNER_TEMP 'factory-runtime'
+          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist $dist --factory-sdk (Join-Path $env:RUNNER_TEMP 'dm-device-sdk') --sources "out/CBA03Studio-v$version-third-party-source.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/package.ps1 -Dist $dist -Iscc $env:CBA03_ISCC
       - uses: actions/upload-artifact@v7
         with:
-          name: update-smoke-fixtures
-          path: ${{ runner.temp }}/update-smoke-fixtures/factory-channel-fixture.exe
+          name: CBA03Studio-factory-installer
+          path: out/CBA03Studio-v*-windows-x64.exe
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: CBA03Studio-factory-source
+          path: out/CBA03Studio-v*-third-party-source.zip
+          compression-level: 0
           if-no-files-found: error
 
   smoke:
@@ -191,13 +232,39 @@ jobs:
           path: out
       - uses: actions/download-artifact@v8
         with:
-          name: update-smoke-fixtures
-          path: fixtures
+          name: CBA03Studio-factory-installer
+          path: out
       - name: Test installer, portable ZIP, in-place update and channel isolation
         shell: pwsh
         env:
           EXPECT_SIGNATURES: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true' }}
-        run: ./packaging/smoke.ps1 -Artifacts out -OtherSetup fixtures/factory-channel-fixture.exe -Signed:($env:EXPECT_SIGNATURES -eq 'true')
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          ./packaging/smoke.ps1 -Artifacts out -OtherSetup "out/CBA03Studio-v$version-windows-x64.exe" -Signed:($env:EXPECT_SIGNATURES -eq 'true')
+          ./packaging/smoke.ps1 -Artifacts out -Factory
+
+  factory_release:
+    name: Publish stable Studio release and OTA manifest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [quality, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: CBA03Studio-factory-*
+          merge-multiple: true
+          path: out
+      - name: Verify assets and promote the completed OTA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: bash packaging/publish-factory.sh
 
   release:
     name: Prepare gs_usb prerelease draft

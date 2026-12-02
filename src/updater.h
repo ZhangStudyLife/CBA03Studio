@@ -15,7 +15,7 @@ StudioRelease studioRelease(const QJsonObject &release, const QString &current);
 
 class StudioUpdater : public QObject {
   public:
-    explicit StudioUpdater(QObject *parent);
+    explicit StudioUpdater(QObject *parent, QNetworkAccessManager *transport = nullptr);
     void check();
     void cancel();
     bool pending() const { return staged; }
@@ -23,7 +23,7 @@ class StudioUpdater : public QObject {
     std::function<void(QString)> report;
 
   private:
-    QNetworkAccessManager network;
+    QNetworkAccessManager *network;
     QNetworkReply *active = nullptr;
     std::unique_ptr<QTemporaryDir> stage;
     QFile output;

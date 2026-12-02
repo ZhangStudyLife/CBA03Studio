@@ -1,0 +1,207 @@
+#include "window.h"
+#include "style.h"
+#include "protocol.h"
+#include <iostream>
+
+namespace {
+template <typename Predicate> void until(Predicate satisfied, const QString &message) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!satisfied() && elapsed.elapsed() < 4500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    require(satisfied(), message);
+}
+} // namespace
+
+class WindowTest {
+  public:
+    static void workspace(Window &w) {
+        auto nav = w.findChild<QListWidget *>("navigation");
+        auto stack = w.findChild<QStackedWidget *>();
+        auto title = w.findChild<QLabel *>("heading");
+        require(nav && stack && title && nav->count() == 4 && stack->count() == 4, "unexpected workspace pages");
+        auto settings = stack->widget(3);
+        auto compatibility = settings->findChild<QToolButton *>("CAN 协议与兼容");
+        require(compatibility && settings->isAncestorOf(w.protocolBox) && settings->isAncestorOf(w.legacySend) &&
+                    !w.protocolBox->isVisibleTo(settings) && !w.legacySend->isVisibleTo(settings),
+                "compatibility controls should be folded in settings");
+        compatibility->setChecked(true);
+        require(w.protocolBox->isVisibleTo(settings) && w.protocolBox->currentIndex() == 0 &&
+                    w.group->isVisibleTo(settings) && !w.legacySend->isVisibleTo(settings),
+                "default protocol controls");
+        w.group->setChecked(true);
+        w.protocolBox->setCurrentIndex(1);
+        require(w.legacySend->isVisibleTo(settings) && !w.legacySend->isEnabled() && !w.group->isVisibleTo(settings) &&
+                    !w.group->isChecked() && !w.scan->isEnabled(),
+                "legacy protocol controls");
+        compatibility->setChecked(false);
+        require(!w.legacySend->isVisibleTo(settings) && w.protocolBox->currentIndex() == 1 &&
+                    w.link->text().contains("旧协议"),
+                "folding changed or concealed the selected connection mode");
+        compatibility->setChecked(true);
+        w.protocolBox->setCurrentIndex(0);
+        require(!w.legacySend->isVisibleTo(settings) && w.scan->isEnabled(), "switch back to CyberBeast");
+        compatibility->setChecked(false);
+        auto service = stack->widget(2);
+        auto diagnostics = service->findChild<QToolButton *>("高级维护与诊断");
+        require(diagnostics && !w.trace->isVisibleTo(service) && !w.restoreBtn->isVisibleTo(service) &&
+                    w.backupBtn->isVisibleTo(service) && w.flashBtn->isVisibleTo(service),
+                "maintenance defaults");
+        diagnostics->setChecked(true);
+        require(w.events->isVisibleTo(service) && w.trace->isVisibleTo(service) && w.restoreBtn->isVisibleTo(service),
+                "advanced maintenance controls");
+        diagnostics->setChecked(false);
+        for (int i = stack->count() - 1; i >= 0; --i) {
+            nav->setCurrentRow(i);
+            require(stack->currentIndex() == i && title->text() == nav->item(i)->text(),
+                    "navigation did not select page");
+        }
+        require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled(), "offline controls");
+        for (auto size : {QSize(1024, 650), QSize(1280, 800)}) {
+            w.resize(size);
+            w.show();
+            QCoreApplication::processEvents();
+            require(w.width() <= size.width() && w.height() <= size.height(), "workspace exceeds requested size");
+            for (const auto &key : {"p", "v", "kp", "kd", "tau"}) {
+                auto label = w.labels.value(key);
+                require(label->width() >= label->sizeHint().width() &&
+                            label->geometry().right() < w.fields.value(key)->x(),
+                        "control label clipped");
+            }
+            for (auto control : {w.link, w.stop, w.estop})
+                require(w.rect().contains(QRect(control->mapTo(&w, QPoint()), control->size())),
+                        "global action outside window");
+        }
+        if (auto path = qEnvironmentVariable("STUDIO_PREVIEW_PATH"); !path.isEmpty()) {
+            const QFileInfo target(path);
+            for (int page = stack->count() - 1; page >= 0; --page) {
+                nav->setCurrentRow(page);
+                QCoreApplication::processEvents();
+                QImage image(w.size(), QImage::Format_RGB32);
+                w.render(&image);
+                QString filename =
+                    page ? target.dir().filePath(target.completeBaseName() + QString("-%1.png").arg(page)) : path;
+                require(image.save(filename), "cannot save workspace preview");
+            }
+        }
+        w.handle({{"event", "ready"},
+                  {"gear", 9},
+                  {"endpoints",
+                   QJsonArray{QJsonObject{{"name", "config.gr"}, {"id", 2}, {"type", "float"}, {"access", "rw"}}}}});
+        w.table->setCurrentCell(0, 0);
+        require(w.writeBtn->isEnabled() && w.readBtn->isEnabled(), "endpoint permissions");
+        w.filter->setText("missing");
+        require(!w.readBtn->isEnabled() && !w.writeBtn->isEnabled(), "hidden endpoint still actionable");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        require(w.start->isEnabled() && w.usePosition->isEnabled() && w.cards["pos"]->text() == "2.250",
+                "fresh sample");
+        until([&] { return w.status->text() == "反馈超时"; }, "missing feedback timeout");
+        require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—",
+                "stale sample controls");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 1}});
+        require(!w.start->isEnabled() && w.status->text() == "在线", "fault incorrectly permits control");
+        w.handle({{"event", "version"}, {"fw", "1.0.7"}});
+        w.clearLive();
+        require(w.table->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden(),
+                "stale device details");
+        w.recovery = w.busy = true;
+        w.worker.start(QCoreApplication::applicationDirPath() + "/missing-worker.exe", QStringList{});
+        until([&] { return !w.busy && !w.ready && !w.recovery; }, "worker launch failure did not reset session");
+        require(w.status->text() == "未连接" && w.link->isEnabled() && !w.record->isEnabled(),
+                "failed launch controls");
+    }
+    static void session(Window &w) {
+        w.connectDevice();
+        until([&] { return w.ready && w.lastSample >= 0; }, "no descriptor or telemetry from simulated link");
+        require(w.table->rowCount() == 16 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
+                "telemetry did not reach workspace");
+        w.send({{"op", "write"}, {"name", "config.gr"}, {"value", "8"}});
+        auto row = w.rowOf.value("config.gr", -1);
+        until([&] { return !w.busy && row >= 0 && w.table->item(row, 5)->text() == "8"; },
+              "write/readback did not reach parameter page");
+        w.send({{"op", "read"}, {"name", "bad.endpoint"}});
+        until([&] { return !w.busy && w.notice->text().contains("bad.endpoint"); }, "worker error lost");
+        w.signalBox[0]->setCurrentIndex(w.signalBox[0]->findData("telemetry.test"));
+        until([&] { return w.current.value("telemetry.test") == 2.5; }, "watch did not round trip");
+        QTemporaryDir files;
+        require(files.isValid(), "cannot create session output folder");
+        w.startRecording(files.filePath("samples.csv"));
+        auto headerBytes = w.recording.pos();
+        until([&] { return w.recording.pos() > headerBytes; }, "no CSV samples");
+        w.recordToggle();
+        QFile csv(files.filePath("samples.csv"));
+        require(csv.open(QIODevice::ReadOnly) && csv.readLine().endsWith(",telemetry.test\n") &&
+                    csv.readLine().endsWith(",2.5\n"),
+                "recorded endpoint mismatch");
+        w.backupPath = files.filePath("settings.json");
+        w.send({{"op", "backup"}});
+        until([&] { return !w.busy && QFile::exists(w.backupPath); }, "no saved configuration");
+        QFile backup(w.backupPath);
+        require(backup.open(QIODevice::ReadOnly), "cannot read backup");
+        auto saved = QJsonDocument::fromJson(backup.readAll()).object();
+        require(saved.value("format") == "CBA03-config-1" && saved["values"].toObject()["config.gr"] == "8",
+                "backup contents");
+        w.send({{"op", "restore"}, {"values", QJsonObject{{"config.gr", "9"}}}});
+        until([&] { return !w.busy; }, "restore did not complete");
+        w.send({{"op", "read"}, {"name", "config.gr"}});
+        until([&] { return !w.busy && w.table->item(row, 5)->text() == "9"; }, "restored value mismatch");
+        w.modeBox->setCurrentIndex(4);
+        w.send({{"op", "start"}, {"mode", 4}, {"values", w.values()}});
+        until([&] { return w.stream && w.apply->isEnabled(); }, "simulated drive did not enable");
+        w.fields["amps"]->setValue(0.1);
+        w.motion(true);
+        until([&] { return !w.busy && w.stream; }, "target change failed");
+        w.send({{"op", "stop"}});
+        until([&] { return !w.stream && w.start->isEnabled(); }, "simulated drive did not return to idle");
+        w.trace->setChecked(true);
+        until([&] { return w.raw->toPlainText().contains("RX") && w.raw->toPlainText().contains("TX"); },
+              "missing CAN trace");
+        auto disconnect = [&] {
+            w.disconnectDevice();
+            until([&] { return w.worker.state() == QProcess::NotRunning && !w.ready; }, "link did not disconnect");
+            require(w.status->text() == "未连接" && !w.start->isEnabled() && w.table->rowCount() == 0,
+                    "disconnect retained active state");
+        };
+        disconnect();
+        w.protocolBox->setCurrentIndex(1);
+        w.connectDevice();
+        until([&] { return w.legacySend->isEnabled() && w.lastSample >= 0; }, "legacy handshake or sampling");
+        require(!w.protocolBox->isEnabled() && !w.start->isEnabled() && !w.estop->isEnabled(),
+                "wrong controls on legacy channel");
+        w.send({{"op", "legacy"}, {"opcode", 5}, {"a", 0}, {"b", 1}});
+        until([&] { return !w.busy && w.events->toPlainText().contains("旧协议变量 0 / 1 = 1 / 0"); },
+              "legacy variable readback lost");
+        disconnect();
+        require(w.protocolBox->isEnabled(), "protocol remained locked after disconnect");
+        w.connectDevice(true);
+        until([&] { return w.ready && w.recovery; }, "bootloader handshake");
+        require(w.flashBtn->isEnabled() && !w.record->isEnabled() && !w.start->isEnabled(), "bootloader controls");
+        disconnect();
+    }
+};
+
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir settings;
+    if (!settings.isValid())
+        return 2;
+    app.setOrganizationName("CBA03StudioTests");
+    app.setApplicationName("WorkspaceTests");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    applyStudioStyle(app);
+    Window w(true);
+    try {
+        if (app.arguments().contains("--session"))
+            WindowTest::session(w);
+        else
+            WindowTest::workspace(w);
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        w.close();
+        return 1;
+    }
+}

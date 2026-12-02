@@ -1,8 +1,8 @@
 #include "plot.h"
 #include <cmath>
-Plot::Plot(QWidget *parent) : QWidget(parent) { setMinimumSize(260, 110); }
+Plot::Plot(QColor color, QWidget *parent) : QWidget(parent), color(color) { setMinimumSize(220, 90); }
 void Plot::add(double t, double y) {
-    if (!std::isfinite(y))
+    if (!std::isfinite(t) || !std::isfinite(y))
         return;
     points.append({t, y});
     while (!points.isEmpty() && points.first().x() < t - 12)
@@ -18,8 +18,7 @@ void Plot::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(), QColor("#ffffff"));
     QRectF r = QRectF(rect()).adjusted(68, 18, -17, -24);
-    p.setPen(QColor("#dfdfdf"));
-    p.drawRect(rect().adjusted(0, 0, -1, -1));
+    p.setFont(QFont("Segoe UI", 8));
     if (r.height() < 20 || r.width() < 20)
         return;
     double hi = 1, lo = -1;
@@ -35,10 +34,10 @@ void Plot::paintEvent(QPaintEvent *) {
     }
     for (int i = 0; i <= 4; i++) {
         double y = r.top() + i * r.height() / 4, x = r.left() + i * r.width() / 4;
-        p.setPen(QColor("#dfdfdf"));
+        p.setPen(QColor("#e4ecec"));
         p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
         p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
-        p.setPen(QColor("#5e5e5e"));
+        p.setPen(QColor("#597277"));
         p.drawText(QRectF(1, y - 9, 61, 18), Qt::AlignRight | Qt::AlignVCenter,
                    QString::number(hi - (hi - lo) * i / 4, 'g', 4));
         p.drawText(QRectF(x - 20, r.bottom() + 4, 40, 18), Qt::AlignCenter, QString("%1 s").arg(-12 + 3 * i));
@@ -61,6 +60,8 @@ void Plot::paintEvent(QPaintEvent *) {
         prev = v.x();
     }
     p.setClipRect(r);
-    p.setPen(QPen(QColor("#242424"), 2));
+    p.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (points.size() == 1)
+        p.drawPoint(path.currentPosition());
     p.drawPath(path);
 }

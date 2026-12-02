@@ -43,7 +43,8 @@ StudioRelease studioRelease(const QJsonObject &metadata, const QString &current)
     }
     throw std::runtime_error("此版本缺少 Windows x64 安装包");
 }
-StudioUpdater::StudioUpdater(QObject *parent) : QObject(parent) {
+StudioUpdater::StudioUpdater(QObject *parent, QNetworkAccessManager *transport)
+    : QObject(parent), network(transport ? transport : new QNetworkAccessManager(this)) {
     cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/updates";
     QDir().mkpath(cache);
     // Remove only our known staging files from old interrupted updates.
@@ -78,7 +79,7 @@ void StudioUpdater::check() {
     report("正在检查 GitHub 发布…");
     auto r = request(
         QUrl("https://github.com/" STUDIO_REPOSITORY "/releases/latest/download/" STUDIO_RELEASE_NAME "-update.json"));
-    auto *reply = active = network.get(r);
+    auto *reply = active = network->get(r);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
         active = nullptr;
@@ -123,7 +124,7 @@ void StudioUpdater::download() {
         return;
     }
     hash.reset();
-    auto *reply = active = network.get(request(release.download));
+    auto *reply = active = network->get(request(release.download));
     report("正在下载 v" + release.version + "…");
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] { consume(reply); });
     connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 n, qint64 total) {
