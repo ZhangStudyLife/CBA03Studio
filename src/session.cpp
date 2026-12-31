@@ -391,8 +391,6 @@ void Session::runCommand(QJsonObject c) {
         output("value", {{"name", name}, {"value", result}});
         if (op == "write" && name == "config.can_id")
             output("node", {{"value", proto.node}});
-        if (op == "write" && name == "config.gr")
-            proto.gear = result.toDouble();
     } else if (op == "action") {
         if (name == "action.motor_mode")
             ownsMotor = true;
@@ -403,7 +401,7 @@ void Session::runCommand(QJsonObject c) {
         }
         if (name == "action.idle_mode")
             ownsMotor = false;
-        if (name.contains("bootloader") || name.contains("reboot") || name.contains("dfu"))
+        if (mayRestartDevice(name))
             ended = true;
     } else if (op == "backup" || op == "restore") {
         QJsonObject values = c["values"].toObject(), backup;
@@ -414,9 +412,12 @@ void Session::runCommand(QJsonObject c) {
                 require(key.startsWith("config.") && ep["access"] == "rw" && values[key].isString(),
                         "备份含不适用端点 " + key);
                 encodeValue(ep["type"].toString(), values[key].toString());
+                if (key == "config.can_id")
+                    checkedNodeId(values[key].toString());
             }
         }
-        for (auto i = proto.endpoints.begin(); i != proto.endpoints.end(); ++i) {
+        for (auto i = proto.endpoints.cbegin(); i != proto.endpoints.cend(); ++i) {
+            require(!ended && !interruptWait, "操作已中断");
             const auto &key = i.key();
             if (!key.startsWith("config.") || i.value()["access"] != "rw")
                 continue;
@@ -431,12 +432,10 @@ void Session::runCommand(QJsonObject c) {
         }
         if (op == "backup")
             output("backup", {{"values", backup}});
-        else {
-            if (values.contains("config.can_id")) {
-                proto.write("config.can_id", values["config.can_id"].toString());
-                output("node", {{"value", proto.node}});
-            }
-            proto.gear = proto.read("config.gr").toDouble();
+        else if (values.contains("config.can_id")) {
+            require(!ended && !interruptWait, "操作已中断");
+            proto.write("config.can_id", values["config.can_id"].toString());
+            output("node", {{"value", proto.node}});
         }
     } else if (op == "upgrade") {
         const bool recovery = boot;

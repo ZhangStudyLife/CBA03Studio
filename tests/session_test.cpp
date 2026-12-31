@@ -121,10 +121,31 @@ void preflightTest() {
     require(!s.driveHealthy(Session::Clock::now()), "fault query did not inhibit drive before the next heartbeat");
 }
 
+void configurationTest() {
+    RecordingBus bus([] { return false; });
+    std::atomic_bool ended = false, interrupted = false;
+    Session s(bus, 1, false, ended, interrupted, [](QString, QJsonObject) {});
+    s.proto.endpoints["config.gr"] = {{"id", 1}, {"type", "float"}, {"access", "rw"}};
+    s.proto.endpoints["config.can_id"] = {{"id", 2}, {"type", "int32"}, {"access", "rw"}};
+    try {
+        s.runCommand({{"op", "restore"}, {"values", QJsonObject{{"config.gr", "8"}, {"config.can_id", "0"}}}});
+        throw std::logic_error("restore accepted a disabled CAN node");
+    } catch (const std::runtime_error &) {
+        require(bus.sent.isEmpty(), "restore changed parameters before validating the destination node");
+    }
+    for (auto name : {"action.reset_config", "action.erase_config"}) {
+        ended = false;
+        s.proto.endpoints[name] = {{"id", 3}, {"type", "function"}, {"access", "w"}};
+        s.runCommand({{"op", "action"}, {"name", name}});
+        require(ended, "session kept polling with pre-reset configuration");
+    }
+}
+
 int main() {
     try {
         pollingTest();
         preflightTest();
+        configurationTest();
         std::atomic_bool ended = false, interrupted = false;
         RecordingBus bus([] { return false; });
         QList<QString> events;

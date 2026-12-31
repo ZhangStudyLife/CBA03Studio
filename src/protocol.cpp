@@ -159,6 +159,18 @@ QString decodeValue(QString t, QByteArrayView b) {
         v |= (~0ULL) << (8 * n);
     return QString::number(qint64(v));
 }
+static QByteArray endpointReply(Protocol &protocol, int id) {
+    // The sequence is only two bits wide. A late reply can share it with the next request.
+    return protocol.bus
+        .wait(
+            [&](const Frame &f) {
+                return protocol.isReply(f, 0x20, protocol.seq) && f.data.size() >= 4 &&
+                       qFromBigEndian<quint16>(f.data.constData() + 1) == id;
+            },
+            700)
+        .data;
+}
+
 QString Protocol::read(const QString &name) {
     auto o = ep(name);
     auto t = o["type"].toString();
@@ -168,64 +180,83 @@ QString Protocol::read(const QString &name) {
     int id = o["id"].toInt();
     while (value.size() < size) {
         int want = qMin(fd ? 8 : 4, int(size - value.size()));
+        const auto request = QByteArray(1, 0) + be16(id) + char(want) + be32(value.size());
         QByteArray b;
         for (int attempt = 0;; ++attempt) {
             seq = 1 + (seq % 3);
-            send(4, 0x20, QByteArray(1, 0) + be16(id) + char(want) + be32(value.size()), seq);
+            send(4, 0x20, request, seq);
             try {
-                b = receive(0x20, seq).data;
+                b = endpointReply(*this, id);
                 break;
             } catch (const CanTimeout &) {
                 if (attempt == 2)
                     throw std::runtime_error(("读取超时：" + name).toStdString());
             }
         }
-        require(b.size() >= 4 + want && quint8(b[3]) == want && b.mid(1, 2) == be16(id), "读取失败：" + name);
-        value += b.mid(4, want);
+        require(b.size() >= 4 + want && quint8(b.at(3)) == want, "读取失败：" + name);
+        value.append(b.constData() + 4, want);
     }
     return decodeValue(t, value);
+}
+int checkedNodeId(const QString &value) {
+    bool ok = false;
+    const int node = value.toInt(&ok, 0);
+    require(ok && node >= 1 && node <= 127, "节点号须为 1 至 127");
+    return node;
 }
 QString Protocol::write(const QString &name, const QString &value) {
     auto o = ep(name);
     auto type = o["type"].toString();
     require(type != "function" && type != "void" && o["access"].toString().contains('w'), "端点不可写入");
-    auto data = encodeValue(type, value);
-    auto id = be16(o["id"].toInt());
-    const int newNode = name == "config.can_id" ? decodeValue(type, data).toInt() : node;
-    require(newNode >= 1 && newNode <= 127, "节点号须为 1 至 127");
-    auto header = id + char(data.size());
+    const auto encoded = encodeValue(type, value);
+    const auto id = o["id"].toInt();
+    const int newNode = name == "config.can_id" ? checkedNodeId(value) : node;
+    const auto header = be16(id) + char(encoded.size());
+    auto data = encoded;
     if (!fd && data.size() > 4) {
         send(4, 0x21, QByteArray(1, char(0x80)) + header + data.left(4));
         data.remove(0, 4);
     }
     send(4, 0x21, QByteArray(1, 0) + header + data);
-    auto ackFrame = bus.wait(
-        [&](const Frame &f) {
-            int src = (f.id >> 2) & 255;
-            return f.ext && ((f.id >> 18) & 255) == 0x21 && ((f.id >> 10) & 255) == 254 &&
-                   (src == node || src == newNode) && f.data.mid(1, 2) == id;
-        },
-        700);
-    node = (ackFrame.id >> 2) & 255;
-    auto ack = ackFrame.data;
-    require(ack.size() >= 4 && ack.mid(1, 2) == id, "写入应答不匹配");
-    if (!o["access"].toString().contains('r'))
+    const bool readable = o["access"].toString().contains('r');
+    try {
+        auto ack = bus.wait(
+            [&](const Frame &f) {
+                int src = (f.id >> 2) & 255;
+                return f.ext && f.fd == fd && ((f.id >> 18) & 255) == 0x21 && ((f.id >> 10) & 255) == 254 &&
+                       (src == node || src == newNode) && f.data.size() >= 4 &&
+                       qFromBigEndian<quint16>(f.data.constData() + 1) == id;
+            },
+            700);
+        node = (ack.id >> 2) & 255;
+    } catch (const CanTimeout &) {
+        // Older firmware can apply a write with a malformed ACK. Never retry a write or guess a new node.
+        if (!readable || newNode != node)
+            throw;
+    }
+    if (!readable)
         return "已发送，端点只写";
     auto actual = read(name);
-    require(encodeValue(type, actual) == encodeValue(type, value), "写后读回不一致，设备实际值 " + actual);
+    if (name == "config.gr") {
+        gear = actual.toDouble();
+        require(std::isfinite(gear) && gear > 0, "减速比无效");
+    }
+    require(encodeValue(type, actual) == encoded, "写后读回不一致，设备实际值 " + actual);
     return actual;
+}
+bool mayRestartDevice(const QString &action) {
+    return action.contains("reboot") || action.contains("bootloader") || action.contains("dfu") ||
+           action == "action.reset_config" || action == "action.erase_config";
 }
 void Protocol::action(const QString &name) {
     auto o = ep(name);
     require(o["type"] == "function" || o["type"] == "void", "所选端点不是动作");
     seq = 1 + (seq % 3);
-    auto id = be16(o["id"].toInt());
-    send(4, 0x20, QByteArray(1, 0) + id + QByteArray(5, 0), seq);
+    const int id = o["id"].toInt();
+    send(4, 0x20, QByteArray(1, 0) + be16(id) + QByteArray(5, 0), seq);
     // Reboot and bootloader transitions can remove the responding node immediately.
-    if (name.contains("reboot") || name.contains("bootloader") || name.contains("dfu") || name.contains("reset_config"))
-        return;
-    auto ack = receive(0x20, seq).data;
-    require(ack.size() >= 4 && ack.mid(1, 2) == id, "动作应答不匹配");
+    if (!mayRestartDevice(name))
+        endpointReply(*this, id);
 }
 void Protocol::loadLimits() {
     auto measured = [&](const QString &key) {

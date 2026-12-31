@@ -73,6 +73,8 @@ struct Protocol {
     QJsonObject ep(const QString &name) const;
 };
 quint16 descriptorCrc(QByteArrayView b);
+int checkedNodeId(const QString &value);
+bool mayRestartDevice(const QString &action);
 QByteArray encodeValue(QString type, QString value);
 QString decodeValue(QString type, QByteArrayView value);
 void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress,

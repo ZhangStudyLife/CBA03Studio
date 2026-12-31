@@ -113,10 +113,35 @@ void endpointTest() {
         if (++sends == 1)
             return;
         auto id = (4u << 26) | (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, QByteArray::fromHex("0000420400000000")}); // Another endpoint, same sequence.
         bus.replies.push_back({id, f.data.left(4) + value.mid(offset, 4)});
     };
     require(protocol.read(name) == "18364758544493064720" && sends == 3, "经典 CAN 64 位分段与读超时重试错误");
     require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
+}
+
+void writeVerificationTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.endpoints["config.gr"] = {{"id", 1}, {"type", "float"}, {"access", "rw"}};
+    protocol.endpoints["config.can_id"] = {{"id", 2}, {"type", "int32"}, {"access", "rw"}};
+    protocol.endpoints["command.test"] = {{"id", 3}, {"type", "float"}, {"access", "w"}};
+    int writes = 0, reads = 0;
+    bus.onSend = [&](const Frame &f) {
+        if (((f.id >> 18) & 255) == 0x21) {
+            ++writes;
+            return; // Some firmware revisions apply the write but do not provide a valid ACK.
+        }
+        ++reads;
+        const auto id = (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + encodeValue("float", "9")});
+    };
+    require(protocol.write("config.gr", "9") == "9" && protocol.gear == 9 && writes == 1 && reads == 1,
+            "readback did not verify an unacknowledged write");
+    expectRejected([&] { protocol.write("config.gr", "8"); }, "unverified value accepted");
+    expectRejected([&] { protocol.write("command.test", "1"); }, "write-only endpoint accepted without ACK");
+    expectRejected([&] { protocol.write("config.can_id", "2"); }, "unconfirmed node change accepted");
+    require(protocol.node == 1 && writes == 4 && reads == 2, "retried a write or verified the wrong node");
 }
 
 void queryTest() {
@@ -223,6 +248,7 @@ int main() {
         controlTest();
         measuredLimitsTest();
         endpointTest();
+        writeVerificationTest();
         queryTest();
         narrowNodeTest();
         descriptorResumeTest(false);
