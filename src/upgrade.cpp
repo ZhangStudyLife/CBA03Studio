@@ -1,5 +1,6 @@
 #include "protocol.h"
 #include <algorithm>
+#include <thread>
 
 using namespace Cba03;
 
@@ -22,17 +23,24 @@ void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QSt
     auto ack = [&](quint32 id, int ms = 2000) {
         require(status(recv(id, ms), 0x79), QString("引导器未确认命令 0x%1").arg(id, 2, 16, QChar('0')));
     };
-    auto identify = [&](int attempts) {
+    auto identify = [&](int windowMs) {
+        using namespace std::chrono;
+        const auto deadline = steady_clock::now() + milliseconds(windowMs);
         bus.flush();
-        for (int i = 0; i < attempts; ++i) {
+        for (;;) {
+            const auto now = steady_clock::now();
+            require(now < deadline, "引导器握手超时，请确认仅连接目标设备并检查 500 kbit/s 总线");
+            const auto next = std::min(now + 120ms, deadline);
             send(0x128, QByteArray(1, 0x7f));
             try {
-                const auto sync = recv(0x128, 120);
+                const auto sync = recv(0x128, int(ceil<milliseconds>(next - now).count()));
                 // A bootloader already in command mode NACKs repeated SYNC. Confirm its ID before proceeding.
                 require(status(sync, 0x79) || status(sync, 0x1f), "引导器握手响应无效");
                 break;
-            } catch (const CanTimeout &) {
-                require(i + 1 < attempts, "引导器握手超时，请确认仅连接目标设备并检查 500 kbit/s 总线");
+            } catch (const CanNoReply &) {
+                // A powered-off target can produce immediate adapter errors instead of a timeout.
+                // Space retries so they still cover the bootloader's 200 ms power-on window.
+                std::this_thread::sleep_until(next);
             }
         }
         send(0x02, {});
@@ -42,7 +50,7 @@ void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QSt
     };
 
     progress(recovery ? "正在等待引导器握手，必要时请在 15 秒内给目标设备重新上电" : "正在确认引导器 ID");
-    identify(recovery ? 125 : 17);
+    identify(recovery ? 15000 : 2000);
     for (int i = 0; i < pages(image.size()); ++i) {
         int page = firstPage + i;
         progress(QString("擦除应用页 %1").arg(page));
@@ -85,7 +93,7 @@ void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QSt
             verify();
         } catch (const CanTimeout &) {
             progress("读回超时，重新确认引导器并重读当前块");
-            identify(3);
+            identify(360);
             verify();
         }
         report("校验", offset + size);

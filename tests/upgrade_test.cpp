@@ -13,6 +13,8 @@ struct Bootloader final : Channel {
     void flush() override { replies.clear(); }
     void speed(int, int) override {}
     Frame wait(const std::function<bool(const Frame &)> &match, int) override {
+        if (syncs == 1 && ignoreSync > 0)
+            throw CanNoReply("simulated missing CAN ACK during power-up");
         while (!replies.isEmpty()) {
             auto f = replies.takeFirst();
             if (match(f))
