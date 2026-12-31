@@ -11,6 +11,7 @@ $required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','libusb-1.0.dll
 $required += @('Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qico.dll','tls/qschannelbackend.dll')
 $required += @('runtime/python312.dll','runtime/python.exe','runtime/python312._pth','automation/cba03studio/__main__.py')
 $required += @('automation/cba03studio/firmware.py', 'automation/schema.json')
+$required += @('runtime/pillow-imagemath-source.zip', 'runtime/Lib/site-packages/PIL/_imagingmath.cp312-win_amd64.pyd')
 $releaseName = 'CBA03Studio'
 if ($GsUsb) {
     $releaseName = 'CBA03Studio-gsusb'

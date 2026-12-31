@@ -62,9 +62,9 @@ while ($pending.Count) {
     })
 }
 if ($env:CBA03_BUILD_PYTHON) {
-    & $env:CBA03_BUILD_PYTHON "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
+    & $env:CBA03_BUILD_PYTHON -B "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
 } else {
-    py -3.12 "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
+    py -3.12 -B "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
 }
 Check-Result
 & "$dist/runtime/python.exe" -B -s -X utf8 "$PSScriptRoot/tests/automation_test.py" "$dist" "$build/tests/CBA03Link.exe"

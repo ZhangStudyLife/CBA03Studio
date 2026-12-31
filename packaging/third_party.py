@@ -181,6 +181,10 @@ def main():
                       f"- SDK: https://gitee.com/kit-miao/dm-device-sdk/tree/{pin}",
                       "- The SDK also supplies libusb-1.0.dll (libusb 1.0.29); see licenses/libusb.txt.", ""])
     notes.extend([
+        "## Pillow 13.0.0 with upstream ImageMath security fix (MIT-CMU)", "",
+        "- Extension: runtime/Lib/site-packages/PIL/_imagingmath.cp312-win_amd64.pyd",
+        "- Source and license: runtime/pillow-imagemath-source.zip",
+        "- Fix: https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08", "",
         "## Inno Setup 6.7.4 (installer and uninstaller stubs)", "",
         f"- Source: {INNO_SOURCE}", "- License: licenses/inno-setup.txt", "",
     ])
@@ -212,6 +216,7 @@ def main():
             bundle.write(dist / "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_LICENSES.md")
             bundle.write(licenses / "RUNTIME-LICENSES.md", "RUNTIME-LICENSES.md")
             bundle.write(licenses / "MSYS2-packages.txt", "MSYS2-packages.txt")
+            bundle.write(dist / "runtime/pillow-imagemath-source.zip", "pillow-imagemath-source.zip")
 
 
 if __name__ == "__main__":

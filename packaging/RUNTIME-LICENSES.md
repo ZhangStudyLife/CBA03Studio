@@ -2,6 +2,8 @@
 
 The automation interpreter includes the CPython license at `runtime/LICENSE.txt` and the Tcl/Tk notices in `runtime/tcl`. Python packages, including CyberBeast's MIT-licensed robotmc, ship their notices with the distributions in `runtime/Lib/site-packages`. The package versions are listed in `automation/requirements.txt`.
 
+Studio rebuilds Pillow 13.0.0's `_imagingmath` extension with [Pillow's fix for GHSA-rr9w-vmjp-9cg9](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08). The other modules and upstream package version are unchanged. The corrected C source, headers and MIT-CMU license are in `runtime/pillow-imagemath-source.zip` and in the release source archive. See `backport_imagemath` in `packaging/automation_runtime.py` for the pinned inputs and the Windows x64 compiler command.
+
 CBA03Studio's own code is under MIT. The notices in the installation directory identify third-party libraries, versions and licenses. The factory installer includes the vendor's DM_DeviceSDK runtime and libusb 1.0.29. The corresponding source archive includes libusb sources for the factory build or gsusb-canfd sources for the gs_usb build, plus the MSYS2 build recipes and Inno Setup sources.
 
 Qt and libusb are dynamically linked. To use modified compatible libraries, unpack the portable ZIP into a writable directory, close Studio, build the matching source for Windows x64 / MSYS2 UCRT64 with the recorded recipes, and replace the corresponding DLLs and plugins in that directory. Relaunch CBA03Studio.exe. The same replacement is possible in a writable installation directory. Reverse engineering needed to debug changes to the LGPL libraries is permitted. The installer uses Inno Setup by Jordan Russell and Martijn Laan.

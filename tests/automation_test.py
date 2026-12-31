@@ -82,6 +82,14 @@ class AutomationTest(unittest.TestCase):
                               "print(cba03studio.API_VERSION, sys.argv[1])", encoding="utf-8")
             self.assertEqual(self.exe("script", str(script), "两个 节点").stdout.strip(), "1 两个 节点")
 
+    def test_packaged_imagemath(self):
+        from PIL import Image, ImageMath, _imagingmath
+        self.assertTrue(Path(_imagingmath.__file__).resolve().is_relative_to(DIST / "runtime"))
+        for mode in ("I", "F", "L"):
+            image = Image.new(mode, (17, 9), 4)
+            result = ImageMath.lambda_eval(lambda args: (args["a"] + 3) * 2, a=image)
+            self.assertEqual(result.getpixel((4, 2)), 14)
+
     def test_native_cli_without_python(self):
         # No runtime directory and no physical adapter in this isolated deployment.
         with tempfile.TemporaryDirectory() as folder:
