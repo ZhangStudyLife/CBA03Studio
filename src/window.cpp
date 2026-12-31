@@ -5,11 +5,15 @@
 #include <cmath>
 #include <numbers>
 namespace {
+constexpr int feedbackTimeoutMs = 700;
 QString faultText(int f) {
+    if (f < 0)
+        return "故障状态未知";
     if (f == 0)
         return "无故障";
     QStringList list;
-    const QStringList labels = {"过压", "过流", "急停", "位置误差", "欠压", "驱动过温", "电机过温"};
+    static const QStringList labels = {"过压",     "过流",     "急停", "位置误差",  "欠压",
+                                       "驱动过温", "电机过温", "堵转", "绕组热过载"};
     for (int i = 0; i < labels.size(); i++)
         if (f & (1 << i))
             list << labels[i];
@@ -38,10 +42,10 @@ Window::Window(bool selfTest) {
         if (stream)
             send({{"op", "pulse"}}, false);
     });
-    pulse.start();
     uiClock.setInterval(200);
     connect(&uiClock, &QTimer::timeout, this, [this] {
-        if (ready && !busy && !recovery && lastSample >= 0 && timer.elapsed() - lastSample > 700) {
+        if (ready && !busy && !recovery && !current.isEmpty() && timer.elapsed() - lastSample >= feedbackTimeoutMs) {
+            current = {};
             setStatus("反馈超时", "warning");
             state->setText("等待设备反馈");
             for (auto card : cards)
@@ -70,7 +74,7 @@ Window::Window(bool selfTest) {
             close();
     });
 
-    worker.onEvent = [this](QJsonObject event) { handle(event); };
+    worker.onEvent = [this](const QJsonObject &event) { handle(event); };
     connect(&worker, &QProcess::errorOccurred, this, [this](auto e) {
         if (e == QProcess::FailedToStart) {
             log(worker.errorString());
@@ -130,11 +134,18 @@ void Window::log(QString s) {
     events->appendPlainText(QTime::currentTime().toString("HH:mm:ss") + "  " + s);
 }
 void Window::refresh() {
+    if (stream && !pulse.isActive())
+        pulse.start();
+    else if (!stream)
+        pulse.stop();
     bool active = worker.state() != QProcess::NotRunning;
-    bool fresh = lastSample >= 0 && timer.elapsed() - lastSample < 700;
+    bool fresh = lastSample >= 0 && timer.elapsed() - lastSample < feedbackTimeoutMs;
     bool idle = ready && !busy && !stream && !recovery && !legacy;
+    const bool positionMode = modeBox->currentIndex() <= 1;
+    const bool hasPosition = current.value("pos").isDouble();
+    const bool validFeedback = fresh && (!positionMode || hasPosition);
     record->setEnabled(ready && !recovery && !flashing);
-    usePosition->setEnabled(ready && fresh && current["pos"].isDouble() && modeBox->currentIndex() <= 1);
+    usePosition->setEnabled(ready && fresh && hasPosition && positionMode);
     legacySend->setEnabled(ready && legacy && !busy);
     group->setEnabled(!stream && protocolBox->currentIndex() == 0 && modeBox->currentIndex() < 4 && node->value() < 8);
     if (!group->isEnabled() && !stream)
@@ -146,8 +157,9 @@ void Window::refresh() {
     link->setEnabled(!flashing);
     node->setDisabled(active);
     speedBox->setDisabled(active);
-    start->setEnabled(idle && fresh && current.value("axis").toInt(-1) == 1 && current.value("fault").toInt(-1) == 0);
-    apply->setEnabled(ready && stream && !busy && fresh);
+    start->setEnabled(idle && validFeedback && current.value("axis").toInt(-1) == 1 &&
+                      current.value("fault").toInt(-1) == 0);
+    apply->setEnabled(ready && stream && !busy && validFeedback);
     modeBox->setDisabled(stream || busy);
     stop->setEnabled(active && !recovery && !flashing);
     estop->setEnabled(stop->isEnabled() && !legacy);
@@ -188,6 +200,7 @@ void Window::clearLive() {
         record->setText("记录 CSV");
     }
     current = {};
+    positionInitialized = false;
     lastSample = -1;
     endpoints.clear();
     rowOf.clear();
@@ -238,6 +251,7 @@ void Window::disconnectDevice() {
         return;
     closing = true;
     stream = false;
+    pulse.stop();
     send({{"op", "quit"}}, false);
     worker.closeWriteChannel();
 }
@@ -250,10 +264,19 @@ void Window::send(QJsonObject c, bool markBusy) {
         refresh();
     }
 }
+void Window::copyPosition() {
+    const auto pos = current.value("pos");
+    if (pos.isDouble() && timer.elapsed() - lastSample < feedbackTimeoutMs)
+        fields["p"]->setValue(pos.toDouble() * (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
+}
 void Window::motion(bool update) {
     if (!update && !confirm("使能节点 " + QString::number(node->value()) +
                             "，以面板所填目标开始连续控制？请确认输出轴可安全运动。"))
         return;
+    if (!(update ? apply : start)->isEnabled() || timer.elapsed() - lastSample >= feedbackTimeoutMs) {
+        log("设备状态已变化，请核对反馈后重试");
+        return;
+    }
     send({{"op", update ? "update" : "start"}, {"mode", modeBox->currentIndex()}, {"values", values()}});
 }
 void Window::action(QString name) {
@@ -270,8 +293,9 @@ void Window::action(QString name) {
 bool Window::canFlash() const {
     if (!ready || busy || closing || flashing || legacy || stream || recording.isOpen())
         return false;
-    return recovery || (hardwareVersion == Cba03::hardware && lastSample >= 0 && timer.elapsed() - lastSample < 700 &&
-                        current.value("axis").toInt(-1) == 1 && current.value("fault").toInt(-1) == 0);
+    return recovery ||
+           (hardwareVersion == Cba03::hardware && lastSample >= 0 && timer.elapsed() - lastSample < feedbackTimeoutMs &&
+            current.value("axis").toInt(-1) == 1 && current.value("fault").toInt(-1) == 0);
 }
 void Window::chooseFirmware() {
     auto path =
@@ -370,7 +394,7 @@ void Window::showEndpoints(QJsonArray list) {
         row++;
     }
 }
-void Window::handle(QJsonObject o) {
+void Window::handle(const QJsonObject &o) {
     auto e = o["event"].toString();
     if (e == "rateAttempt" || e == "rateDetected") {
         const int index = speedBox->findData(o["rate"].toInt());
@@ -414,23 +438,30 @@ void Window::handle(QJsonObject o) {
         if (trace->isChecked())
             send({{"op", "trace"}, {"enabled", true}}, false);
     } else if (e == "sample") {
-        bool first = lastSample < 0;
-        const bool refreshControls = first || timer.elapsed() - lastSample >= 700 || o["axis"] != current["axis"] ||
-                                     o["fault"] != current["fault"];
+        const auto now = timer.elapsed();
+        const bool stateChanged = current.isEmpty() || now - lastSample >= feedbackTimeoutMs ||
+                                  o["axis"] != current.value("axis") || o["fault"] != current.value("fault");
+        const bool hasPosition = o["pos"].isDouble();
+        const bool positionValidityChanged = hasPosition != current.value("pos").isDouble();
         current = o;
-        lastSample = timer.elapsed();
-        setStatus("在线", "online");
-        if (first)
-            fields["p"]->setValue(o["pos"].toDouble() * (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
-        for (auto i = cards.begin(); i != cards.end(); ++i)
-            i.value()->setText(o[i.key()].isDouble() ? QString::number(o[i.key()].toDouble(), 'f',
-                                                                       i.key() == "pos" || i.key() == "iq" ? 3 : 2)
-                                                     : QString("—"));
+        lastSample = now;
+        if (stateChanged) {
+            setStatus("在线", "online");
+            state->setText(axisName(o["axis"].toInt(-1)) + "   ·   " + faultText(o["fault"].toInt(-1)));
+        }
+        if (!positionInitialized && hasPosition) {
+            copyPosition();
+            positionInitialized = true;
+        }
+        for (auto i = cards.cbegin(); i != cards.cend(); ++i) {
+            const auto value = o[i.key()];
+            const int precision = i.key() == "pos" || i.key() == "iq" ? 3 : 2;
+            i.value()->setText(value.isDouble() ? QString::number(value.toDouble(), 'f', precision) : QString("—"));
+        }
         const double sampleSeconds = o["sampleMs"].toDouble(lastSample) / 1000.;
         for (int i = 0; i < 2; i++)
             if (auto value = o[signalBox[i]->currentData().toString()]; value.isDouble())
                 plots[i]->add(sampleSeconds, value.toDouble());
-        state->setText(axisName(o["axis"].toInt()) + "   ·   " + faultText(o["fault"].toInt()));
         if (recording.isOpen()) {
             QStringList vals = {QDateTime::currentDateTime().toString(Qt::ISODateWithMs)};
             for (auto s : signalsList)
@@ -443,7 +474,7 @@ void Window::handle(QJsonObject o) {
                 recordToggle();
             }
         }
-        if (!refreshControls)
+        if (!stateChanged && !positionValidityChanged)
             return;
     } else if (e == "value") {
         QString key = o["name"].toString();

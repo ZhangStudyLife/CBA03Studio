@@ -58,7 +58,8 @@ class WindowTest {
             require(stack->currentIndex() == i && title->text() == nav->item(i)->text(),
                     "navigation did not select page");
         }
-        require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled(), "offline controls");
+        require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled() && !w.pulse.isActive(),
+                "offline controls or unnecessary control timer");
         auto panel = w.firmwarePanel;
         require(!panel->active() && panel->check->isEnabled() && !panel->compile->isEnabled(),
                 "unexpected source lookup");
@@ -117,12 +118,25 @@ class WindowTest {
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
         require(w.start->isEnabled() && w.usePosition->isEnabled() && w.cards["pos"]->text() == "2.250",
                 "fresh sample");
+        w.fields["p"]->setValue(1.5);
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", QJsonValue::Null}});
+        require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—",
+                "position controls enabled without a measurement");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        require(w.start->isEnabled() && w.usePosition->isEnabled() && w.fields["p"]->value() == 1.5,
+                "position recovery lost the entered target");
         until([&] { return w.status->text() == "反馈超时"; }, "missing feedback timeout");
         require(!w.flashBtn->isEnabled(), "upgrade offered on stale feedback");
-        require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—",
+        require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—" &&
+                    !w.current.contains("pos"),
                 "stale sample controls");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 1}});
         require(!w.start->isEnabled() && w.status->text() == "在线", "fault incorrectly permits control");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0x180}, {"pos", 1}});
+        require(!w.start->isEnabled() && w.state->text().contains("0x180 堵转 / 绕组热过载"),
+                "stall and winding overload fault flags");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"pos", 1}});
+        require(!w.start->isEnabled() && !w.state->text().contains("无故障"), "missing fault reported as healthy");
         w.handle({{"event", "version"}, {"fw", "1.0.7"}});
         w.clearLive();
         require(w.table->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden(),
@@ -172,11 +186,13 @@ class WindowTest {
         w.modeBox->setCurrentIndex(4);
         w.send({{"op", "start"}, {"mode", 4}, {"values", w.values()}});
         until([&] { return w.stream && w.apply->isEnabled(); }, "simulated drive did not enable");
+        require(w.pulse.isActive(), "control timer did not start");
         w.fields["amps"]->setValue(0.1);
         w.motion(true);
         until([&] { return !w.busy && w.stream; }, "target change failed");
         w.send({{"op", "stop"}});
         until([&] { return !w.stream && w.start->isEnabled(); }, "simulated drive did not return to idle");
+        require(!w.pulse.isActive(), "control timer still running after stop");
         w.trace->setChecked(true);
         until([&] { return w.raw->toPlainText().contains("RX") && w.raw->toPlainText().contains("TX"); },
               "missing CAN trace");

@@ -46,6 +46,7 @@ class Window : public QMainWindow {
     QMap<QString, QJsonObject> endpoints;
     QMap<QString, int> rowOf;
     bool ready = false, busy = false, stream = false, recovery = false, closing = false, flashing = false;
+    bool positionInitialized = false;
     qint64 lastSample = -1;
     QJsonObject current;
     QString backupPath;
@@ -57,11 +58,12 @@ class Window : public QMainWindow {
     QPushButton *record;
     void connectDevice(bool boot = false, bool scanOnly = false);
     void disconnectDevice();
-    void handle(QJsonObject);
+    void handle(const QJsonObject &);
     void send(QJsonObject cmd, bool markBusy = true);
     void log(QString);
     void refresh();
     void clearLive();
+    void copyPosition();
     void motion(bool update);
     void action(QString name);
     void showEndpoints(QJsonArray);

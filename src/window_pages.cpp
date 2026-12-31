@@ -2,7 +2,6 @@
 #include "can_rates.h"
 #include "telemetry.h"
 #include "version.h"
-#include <numbers>
 
 namespace {
 QPushButton *button(QString text, QBoxLayout *box, const std::function<void()> &action) {
@@ -369,8 +368,7 @@ QWidget *Window::monitorPage() {
         }
         labels["p"]->setText(m == 1 ? "输出位置 (°)" : "输出位置 (rad)");
         labels["v"]->setText(m == 2 ? "输出速度 (rpm)" : "输出速度 (rad/s)");
-        if (current.contains("pos"))
-            fields["p"]->setValue(current["pos"].toDouble() * (m == 1 ? 180.0 / std::numbers::pi : 1));
+        copyPosition();
     };
     mitRange = new QComboBox;
     mitRange->addItem("选择此固件构建的 MIT 位置量程", 0);
@@ -382,11 +380,7 @@ QWidget *Window::monitorPage() {
             [this] { mitRange->setVisible(modeBox->currentIndex() == 0 && unknownMitRange); });
     connect(modeBox, &QComboBox::currentIndexChanged, this, showMode);
     showMode();
-    usePosition = button("使用当前位置", form, [this] {
-        if (current.contains("pos"))
-            fields["p"]->setValue(current["pos"].toDouble() *
-                                  (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
-    });
+    usePosition = button("使用当前位置", form, [this] { copyPosition(); });
     form->addSpacing(10);
     start = button("使能并开始控制", form, [this] { motion(false); });
     start->setObjectName("primary");
