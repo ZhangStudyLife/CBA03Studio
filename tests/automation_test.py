@@ -1,5 +1,5 @@
 """Run against an installed distribution. Only the simulated worker receives CAN commands."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -55,8 +55,12 @@ class AutomationTest(unittest.TestCase):
             with patch("cba03studio.__main__.subprocess.call", return_value=0) as run:
                 self.assertEqual(main(args), 0)
                 self.assertEqual(run.call_args.args[0][1:], [str(node), "1000000", "0", "auto-app"])
-        for args in (["--protocol", "legacy", "bench"], ["--fd", "session"], ["--channel", "1", "session"]):
-            self.assertNotEqual(self.exe(*args, check=False).returncode, 0)
+        with patch("cba03studio.__main__.subprocess.call") as run, patch("cba03studio.__main__.bench") as bench:
+            for args in (["--protocol", "legacy", "bench"], ["--fd", "session"], ["--channel", "1", "session"]):
+                with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                    main(args)
+            run.assert_not_called()
+            bench.assert_not_called()
 
     def test_standalone_python(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -126,6 +130,37 @@ class AutomationTest(unittest.TestCase):
                 self.assertGreaterEqual(report["max_abs_error_rad"], report["mean_abs_error_rad"])
         with self.assertRaises(ValueError):
             cba03studio.bench(duration=float("nan"))
+
+    def test_bench_refuses_unsafe_state_without_clearing_faults(self):
+        from rmc.device import Device
+        from rmc.errors import EpError
+        read = Device.read
+        for endpoint, value in (("config.pre_calibrated", False), ("telemetry.fault", 2), ("telemetry.mode", 2),
+                                ("config.can_timeout", 0), ("config.p_max", float("nan")),
+                                ("config.kp_max", 0), ("config.kt", 0)):
+            def override(dev, name):
+                return value if name == endpoint else read(dev, name)
+            with self.subTest(endpoint=endpoint), patch.object(Device, "read", override), patch.object(Device, "call") as call:
+                with self.assertRaises((ValueError, EpError)):
+                    cba03studio.bench(enable=True, mode="mit", duration=.1)
+                call.assert_not_called()
+        with patch.object(Device, "write") as write, self.assertRaises(ValueError):
+            cba03studio.bench(enable=True, can_timeout=0)
+        write.assert_not_called()
+
+    def test_bench_rechecks_position_on_enable_and_returns_to_idle(self):
+        from rmc.device import Device
+        original_read, original_call = Device.read, Device.call
+        positions = iter((0., 150.))
+        actions = []
+        def read(dev, name):
+            return next(positions) if name == "telemetry.position" else original_read(dev, name)
+        def record(dev, name, **kwargs):
+            actions.append(name)
+            return original_call(dev, name, **kwargs)
+        with patch.object(Device, "read", read), patch.object(Device, "call", record), self.assertRaises(ValueError):
+            cba03studio.bench(enable=True, duration=.1)
+        self.assertEqual(actions, ["action.motor_mode", "action.idle_mode"])
 
     def test_feedback_timeout_returns_to_idle(self):
         from rmc.device import Device

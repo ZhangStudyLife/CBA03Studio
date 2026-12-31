@@ -18,6 +18,8 @@ RMC 0.6.0 的 `tree`、`get`、`monitor` 和 JSONL `api` 可以用 `--protocol l
 
 `bench` 默认读取设备身份、模式和位置。显式指定 `--input-mode`、`--can-timeout` 或 `--save` 会更改或保存配置。`--enable` 才运行运动测试。支持 hold、sine、step，位置和幅值以输出轴 rad 表示。示例为 `bench --can-id 2 --enable --profile sine --amplitude 0.05 --duration 3 --json`。固件的 `config.p_max` 为零时，按实际构建指定 `--position-range 1` 或 `12.5`。输出包括新收到的反馈样本数、位置跟踪平均绝对误差、均方根误差、峰值误差，以及伺服发送频率、最大帧间隔和丢帧计数。运动退出时请求并检查空闲模式。
 
+启控前会核对空闲状态、故障、标定、量程和 CAN 超时。记录到故障会停止测试，不会自动清除。命令周期必须短于设备的 CAN 超时和 500 ms 反馈超时，且设备 CAN 超时至少为 30 ms。
+
 ## Python 与多节点
 
 使用 `CBA03Studio.exe script 文件.py 参数`，或 `runtime\python.exe 文件.py`。安装包已包含 Python、RMC、绘图依赖与本版适配器接口。脚本可直接使用 RMC 的实时主站、伺服环及数据类型。使用 `shell` 可进入交互式多设备终端。
