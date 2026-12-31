@@ -10,10 +10,7 @@ QString version(quint32 v) { return QString("%1.%2.%3").arg(v >> 16).arg((v >> 8
 } // namespace
 
 void Session::setWatches(QJsonArray names) {
-    for (const auto &watch : std::as_const(watches))
-        latest.remove(watch.name);
-    latest.remove("torque");
-    watches.clear();
+    QMap<int, Watch> selected;
     names.append("telemetry.torque");
     for (auto v : names) {
         QString name = v.toString();
@@ -26,8 +23,22 @@ void Session::setWatches(QJsonArray names) {
         if (width == 0 || width > 4)
             continue;
         const auto id = ep->value("id").toInt();
-        watches.insert(id, {name, type, QByteArray(1, 0) + be16(id) + char(4) + be32(0)});
+        if (selected.contains(id))
+            continue;
+        const auto previous = watches.find(id);
+        if (previous != watches.end() && previous->name == name && previous->type == type) {
+            // Keep any reply already drained by the drive loop but not yet published to the CSV.
+            selected.insert(id, previous.value());
+            watches.erase(previous);
+        } else
+            selected.insert(id, {name, type, QByteArray(1, 0) + be16(id) + char(4) + be32(0)});
     }
+    for (const auto &removed : std::as_const(watches)) {
+        latest.remove(removed.name);
+        if (removed.name == "telemetry.torque")
+            latest.remove("torque");
+    }
+    watches = std::move(selected);
 }
 
 void Session::publishSample(Clock::time_point now) {

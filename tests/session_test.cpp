@@ -45,11 +45,18 @@ void pollingTest() {
     require(samples == 1000, "fast telemetry lost complete samples");
     require(last["torque"] == 2.5 && last["telemetry.torque"] == 2.5 && last["telemetry.test"] == -25,
             "watch decoding");
+    // Control ticks may drain the CAN queue between the poll and the next selection change.
+    bus.pump();
+    s.proto.endpoints["telemetry.extra"] = {{"id", 9}, {"type", "int16"}, {"access", "r"}};
+    s.runCommand({{"op", "watch"}, {"names", QJsonArray{"telemetry.test", "telemetry.extra"}}});
+    s.poll();
+    require(last["torque"] == 2.5 && last["telemetry.test"] == -25 && !last.contains("telemetry.extra"),
+            "changing another watch dropped a fresh reading");
     respond = false;
     s.poll();
     s.poll();
-    require(samples == 1002 && !last.contains("torque") && !last.contains("telemetry.torque") &&
-                !last.contains("telemetry.test"),
+    require(samples == 1003 && !last.contains("torque") && !last.contains("telemetry.torque") &&
+                !last.contains("telemetry.test") && !last.contains("telemetry.extra"),
             "missed watch replies reused stale readings");
 }
 
