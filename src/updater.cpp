@@ -162,7 +162,8 @@ bool StudioUpdater::apply() {
     }
     if (!QProcess::startDetached(helper,
                                  {QString::number(QCoreApplication::applicationPid()),
-                                  QCoreApplication::applicationFilePath(), output.fileName()},
+                                  QCoreApplication::applicationFilePath(), output.fileName(),
+                                  QString::fromLatin1(release.digest.toHex())},
                                  stage->path())) {
         fail("无法启动更新程序");
         return false;

@@ -118,7 +118,8 @@ try {
         $renamedSetup = Join-Path $root.FullName "$stem.exe"
         Copy-Item -LiteralPath $OtherSetup -Destination $renamedSetup
         $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
-        Invoke-CheckedProcess $apply "$($parent.Id) ""$otherApp"" ""$renamedSetup""" 4
+        $otherHash = (Get-FileHash -LiteralPath $renamedSetup -Algorithm SHA256).Hash
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$otherApp"" ""$renamedSetup"" $otherHash" 4
     }
     Remove-Item -LiteralPath (Join-Path $portable 'CBA03Apply.exe')
     $apply = Join-Path $install 'CBA03Apply.exe'
@@ -126,8 +127,14 @@ try {
     $staged = Join-Path $root.FullName "$stem-update.exe"
     Copy-Item -LiteralPath $setup -Destination $staged
     $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
+    $hash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    # Only the digest differs. Keep a valid same-channel version resource and an inert restart target.
+    $rejectedApp = Join-Path $root.FullName 'CBA03Studio.exe'
+    Copy-Item -LiteralPath $apply -Destination $rejectedApp
+    Invoke-CheckedProcess $apply "$($parent.Id) ""$rejectedApp"" ""$staged"" $('0' * 64)" 4
+    if (!(Test-Path -LiteralPath $staged)) { throw 'Installer with the wrong digest was consumed.' }
     try {
-        Invoke-CheckedProcess $apply "$($parent.Id) ""$app"" ""$staged"""
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$app"" ""$staged"" $hash"
     } finally {
         Get-Process CBA03Studio -ErrorAction SilentlyContinue |
             Where-Object Path -eq $app | Stop-Process
