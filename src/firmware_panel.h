@@ -3,13 +3,18 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <functional>
 
+class QCheckBox;
 class QLabel;
 class QPushButton;
 
 class FirmwarePanel final : public QGroupBox {
   public:
     explicit FirmwarePanel(QWidget *parent = nullptr);
+    ~FirmwarePanel() override;
+    void checkAtStartup();
+    std::function<void(QString)> notify;
     void setDevice(const QString &hardware, const QString &version);
     bool active() const { return job.state() != QProcess::NotRunning; }
     QString suggestedPath() const { return builtPath; }
@@ -18,11 +23,14 @@ class FirmwarePanel final : public QGroupBox {
   private:
     friend class WindowTest;
     QPushButton *check, *compile;
+    QCheckBox *watch;
     QLabel *summary;
     QProcess job;
     QTimer limit;
     QJsonObject source;
     QString deviceHardware, deviceVersion, output, builtPath, digest;
+    bool revisionChanged = false;
+    void acceptSource(const QJsonObject &result);
     void run(const QString &target = {});
     void finish(int exitCode);
     void refresh();

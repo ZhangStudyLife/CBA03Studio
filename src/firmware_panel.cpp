@@ -17,6 +17,12 @@ FirmwarePanel::FirmwarePanel(QWidget *parent) : QGroupBox("CBA03 开源固件 ·
     for (auto b : {check, compile, browse})
         actions->addWidget(b);
     actions->addStretch();
+    watch = new QCheckBox("启动时检查源码更新");
+    watch->setChecked(QSettings().value("firmware/checkAtStartup", false).toBool());
+    watch->setToolTip("只检查 CBA03 分支提交和版本，不会自动编译或写入设备。");
+    connect(watch, &QCheckBox::toggled, this,
+            [](bool checked) { QSettings().setValue("firmware/checkAtStartup", checked); });
+    actions->addWidget(watch);
     summary = new QLabel;
     summary->setWordWrap(true);
     summary->setTextFormat(Qt::PlainText);
@@ -51,6 +57,20 @@ FirmwarePanel::FirmwarePanel(QWidget *parent) : QGroupBox("CBA03 开源固件 ·
     refresh();
 }
 
+FirmwarePanel::~FirmwarePanel() {
+    // QProcess may emit finished during teardown, after the result fields have been destroyed.
+    job.disconnect(this);
+    if (active()) {
+        job.kill();
+        job.waitForFinished(1000);
+    }
+}
+
+void FirmwarePanel::checkAtStartup() {
+    if (watch->isChecked() && !active() && isEnabled() && source.isEmpty())
+        run();
+}
+
 void FirmwarePanel::setDevice(const QString &hardware, const QString &version) {
     deviceHardware = hardware;
     deviceVersion = version;
@@ -73,6 +93,8 @@ void FirmwarePanel::refresh() {
     const auto latest = source["version"].toString();
     const auto sha = source["commit"].toString().left(8);
     auto text = QString("上游 FW %1 · %2").arg(latest, sha);
+    if (revisionChanged)
+        text += " · 上游提交已变化";
     if (!compatible)
         text += " · 硬件不匹配";
     else if (source["unreleased"].toBool())
@@ -83,7 +105,7 @@ void FirmwarePanel::refresh() {
         text += " · 当前 FW " + deviceVersion;
         text += diff > 0 ? "，上游版本较新" : diff < 0 ? "，当前版本较新" : "，版本号相同";
     }
-    if (!source["path"].toString().isEmpty())
+    if (!source.value("path").toString().isEmpty())
         text += "\n已生成 " + QFileInfo(builtPath).fileName() + "，可通过“应用固件升级”选择。";
     summary->setText(text);
 }
@@ -99,6 +121,7 @@ void FirmwarePanel::run(const QString &target) {
         args << "--build" << source["commit"].toString() << "--output" << target;
     check->setEnabled(false);
     compile->setEnabled(false);
+    summary->setToolTip({});
     summary->setText(target.isEmpty() ? "正在检查官方 CBA03 分支…" : "正在核对源码并编译 BIN，请稍候…");
     limit.start(target.isEmpty() ? 65000 : 300000);
     job.start(QCoreApplication::applicationDirPath() + "/CBA03Studio.exe", args);
@@ -119,12 +142,24 @@ void FirmwarePanel::finish(int exitCode) {
         summary->setText("固件操作失败 · " + (error.isEmpty() ? QString("请检查 Studio 运行环境") : error));
         return;
     }
+    acceptSource(result);
+}
+
+void FirmwarePanel::acceptSource(const QJsonObject &result) {
     source = result;
     if (!output.isEmpty()) {
         builtPath = output;
         digest = result["sha256"].toString();
         summary->setToolTip(builtPath + "\nSHA-256  " + digest);
-    } else
-        summary->setToolTip(source["commit"].toString());
+    } else {
+        const auto commit = result.value("commit").toString();
+        QSettings settings;
+        const auto previous = settings.value("firmware/lastCommit").toString();
+        revisionChanged = !previous.isEmpty() && previous != commit;
+        settings.setValue("firmware/lastCommit", commit);
+        summary->setToolTip(commit);
+        if (revisionChanged && notify)
+            notify("守护兽 CBA03 源码有新提交 " + commit.left(8) + "，可在设备维护页查看。");
+    }
     refresh();
 }

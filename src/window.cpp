@@ -68,6 +68,12 @@ void EndpointModel::setValue(const QString &name, const QString &value) {
 Window::Window(bool selfTest) {
     buildWorkspace();
     timer.start();
+    firmwarePanel->notify = [this](const QString &message) {
+        if (!busy && !stream && !flashing)
+            log(message);
+    };
+    if (!selfTest)
+        QTimer::singleShot(4000, firmwarePanel, &FirmwarePanel::checkAtStartup);
     traceTimer.setSingleShot(true);
     connect(&traceTimer, &QTimer::timeout, this, &Window::flushTrace);
     pulse.setInterval(60);

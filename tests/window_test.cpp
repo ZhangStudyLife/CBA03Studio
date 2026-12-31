@@ -64,7 +64,16 @@ class WindowTest {
         auto panel = w.firmwarePanel;
         require(!panel->active() && panel->check->isEnabled() && !panel->compile->isEnabled(),
                 "unexpected source lookup");
-        panel->source = {{"version", "1.1.6"}, {"commit", QString(40, 'a')}, {"unreleased", false}};
+        require(!panel->watch->isChecked(), "source checks must be opt-in");
+        QJsonObject snapshot{{"version", "1.1.6"}, {"commit", QString(40, 'a')}, {"unreleased", false}};
+        panel->acceptSource(snapshot);
+        require(!panel->revisionChanged, "first check cannot identify a change");
+        snapshot["commit"] = QString(40, 'b');
+        panel->acceptSource(snapshot);
+        require(panel->revisionChanged && w.notice->text().contains("bbbbbbbb"), "missed same-version revision");
+        panel->acceptSource(snapshot);
+        require(!panel->revisionChanged, "unchanged commit notified twice");
+        w.notice->hide();
         panel->setDevice("4.2.89", "1.0.7");
         require(panel->summary->text().contains("上游版本较新") && panel->compile->isEnabled(), "firmware comparison");
         panel->setDevice("4.2.98", "1.1.5");
@@ -84,6 +93,7 @@ class WindowTest {
         w.modeBox->setCurrentIndex(2);
         require(w.values()["v"].toDouble() == -5, "CSV target lost on mode change");
         w.modeBox->setCurrentIndex(0);
+        w.fields["v"]->setValue(0);
         for (auto size : {QSize(1024, 650), QSize(1280, 800)}) {
             w.resize(size);
             w.show();
