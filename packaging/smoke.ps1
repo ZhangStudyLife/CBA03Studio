@@ -65,7 +65,9 @@ function Test-Payload($Path) {
     }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Studio.exe') '--self-test -platform windows'
     $contract = & (Join-Path $Path 'CBA03Studio.exe') schema | ConvertFrom-Json
-    if ($LASTEXITCODE -or $contract.api_version -ne 1 -or !$contract.commands.bench) {
+    $expectedRmc = ((Select-String -LiteralPath (Join-Path $Path 'automation/requirements.txt') -Pattern '^robotmc==').Line -split '==')[1]
+    if ($LASTEXITCODE -or $contract.api_version -ne 1 -or !$contract.commands.bench -or !$contract.commands.firmware -or
+        $contract.studio_version -cne $version -or $contract.rmc_version -cne $expectedRmc) {
         throw 'Installed Studio did not provide the automation contract.'
     }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Link.exe') $null 2

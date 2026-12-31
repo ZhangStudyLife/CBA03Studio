@@ -10,7 +10,31 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scripts:
+    name: CodeQL ${{ matrix.language }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+
   analyze:
     name: CodeQL C++
     runs-on: windows-2022
@@ -19,19 +43,28 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/ucrt64
         id: toolchain
+      - uses: ./.github/actions/dm-sdk
+        id: sdk
       - uses: github/codeql-action/init@v4
         with:
           languages: c-cpp
           build-mode: manual
-      - name: Build the gs_usb release targets
+      - name: Analyze the Windows app and both CAN backends
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          DM_ROOT: ${{ steps.sdk.outputs.path }}
         run: |
           $bin = Join-Path $env:MSYS_ROOT 'ucrt64/bin'
           cmake -S . -B build/codeql -G Ninja "-DCMAKE_CXX_COMPILER=$bin/g++.exe" "-DCMAKE_PREFIX_PATH=$env:MSYS_ROOT/ucrt64" -DCMAKE_BUILD_TYPE=Release -DSTUDIO_GS_USB=ON -DBUILD_TESTING=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/codeql --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S . -B build/codeql -DSTUDIO_GS_USB=OFF "-DDM_ROOT=$env:DM_ROOT"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/codeql --target CBA03Link --parallel 4
       - uses: github/codeql-action/analyze@v4
