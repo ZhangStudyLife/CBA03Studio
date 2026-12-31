@@ -66,8 +66,10 @@ jobs:
           $sdk = Join-Path $env:RUNNER_TEMP 'dm-device-sdk'
           git init -q $sdk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C $sdk fetch --depth=1 https://gitee.com/kit-miao/dm-device-sdk.git 8fb973a53f725800b3fcdbbd659b20ca005e452a
+          # The vendor rewrote its history. Keep the original 1.1.0 SDK contents, including libusb.
+          git -C $sdk fetch --depth=1 https://gitee.com/kit-miao/dm-device-sdk.git f3aa432a2351383dff7d39a4cc8353786b7d0526
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git -C $sdk rev-parse 'FETCH_HEAD^{tree}') -ne '118804617c809a1205e968d5f3a76efe4610137f') { throw 'Unexpected DM_DeviceSDK tree' }
           git -C $sdk checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./build.ps1 -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot $sdk -Dist (Join-Path $env:RUNNER_TEMP 'factory-runtime')
