@@ -2,6 +2,7 @@
 #include "firmware.h"
 #include <QtCore>
 #include <bit>
+#include <chrono>
 #include <functional>
 #include <stdexcept>
 struct Frame {
@@ -9,6 +10,7 @@ struct Frame {
     QByteArray data;
     bool ext = true;
     bool fd = false;
+    std::chrono::steady_clock::time_point receivedAt{};
 };
 inline void require(bool ok, const QString &why) {
     if (!ok)

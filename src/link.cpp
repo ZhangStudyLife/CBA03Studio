@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
     auto bus = makeAdapter([] { return ended || interruptWait; });
     Session session(*bus, node, data > 0, ended, interruptWait, output);
     int rc = 0;
+    QString fatal;
     bool connected = false;
     std::thread(readCommands).detach();
     try {
@@ -181,8 +182,20 @@ int main(int argc, char **argv) {
             }
             auto now = Clock::now();
             if (!interruptWait && !ended && session.driving && now >= driveAt) {
-                if (now - session.lastDrive > 300ms || now - session.heartbeat > 500ms || session.axis != 8 ||
-                    session.faultSummary != 0) {
+                // At low bitrates the next telemetry round may be hundreds of milliseconds away.
+                try {
+                    bus->pump();
+                } catch (const std::exception &e) {
+                    if (!interruptWait && !ended) {
+                        session.stop();
+                        output("error", {{"text", QString::fromUtf8(e.what())}});
+                    }
+                    continue;
+                }
+                now = Clock::now();
+                if (interruptWait || ended)
+                    continue;
+                if (!session.driveHealthy(now)) {
                     session.stop();
                     output("error", {{"text", "控制已停：界面、心跳或驱动状态异常"}});
                 } else
@@ -217,7 +230,7 @@ int main(int argc, char **argv) {
             }
         }
     } catch (const std::exception &e) {
-        output("fatal", {{"text", QString::fromUtf8(e.what())}});
+        fatal = QString::fromUtf8(e.what());
         rc = 1;
     }
     // quit/EOF can overtake a queued stop before the main loop has dispatched it.
@@ -230,10 +243,12 @@ int main(int argc, char **argv) {
         try {
             session.stop(emergency);
         } catch (const std::exception &e) {
-            output("fatal", {{"text", QString::fromUtf8(e.what())}});
+            fatal = QString::fromUtf8(e.what());
             rc = 1;
         }
     }
+    if (rc)
+        output("fatal", {{"text", fatal}});
     // Bound the vendor SDK teardown, which can block after unplugging the USB device.
     std::thread([rc] {
         std::this_thread::sleep_for(1800ms);

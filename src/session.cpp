@@ -25,10 +25,11 @@ void Session::setWatches(QJsonArray names) {
 }
 
 void Session::observeQuery(const Frame &f) {
-    if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 10) & 255) != 254)
+    if (!f.ext || f.fd != proto.fd || (f.id & 3) != 0 || int((f.id >> 2) & 255) != proto.node ||
+        ((f.id >> 10) & 255) != 254)
         return;
     int type = (f.id >> 18) & 255;
-    if (type == 0x20 && (f.id & 3) == 0 && f.data.size() >= 4) {
+    if (type == 0x20 && f.data.size() >= 4) {
         int id = qFromBigEndian<quint16>(f.data.constData() + 1), size = quint8(f.data[3]);
         auto key = watches.value(id);
         if (!key.isEmpty() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
@@ -74,7 +75,7 @@ void Session::observeQuery(const Frame &f) {
     default:
         return;
     }
-    received[type] = Clock::now();
+    received[type - 0x41] = {f.receivedAt, true};
 }
 
 std::chrono::microseconds Session::pollInterval(int bitrate) const {
@@ -106,14 +107,18 @@ void Session::poll() {
     // Discovery and descriptor reads can take longer than the first telemetry timeout.
     if (pollStart == Clock::time_point{})
         pollStart = now;
-    if (now - pollStart > 2500ms) {
-        for (int key : types)
-            require(received.contains(key) && now - received[key] < 1800ms,
-                    QString("查询 0x%1 无新回包，请检查电机与总线").arg(key, 2, 16));
+    bool complete = true;
+    for (int type : types) {
+        const auto &reply = received[type - 0x41];
+        if (now - pollStart > 2500ms && (reply.receivedAt == Clock::time_point{} || now - reply.receivedAt >= 1800ms))
+            throw std::runtime_error(QString("查询 0x%1 无新回包，请检查电机与总线").arg(type, 2, 16).toStdString());
+        complete &= reply.fresh;
     }
-    if (std::all_of(std::begin(types), std::end(types), [&](int key) { return received.value(key) > publishedAt; })) {
-        publishedAt = now;
-        latest["axis"] = (now - heartbeat < 600ms) ? axis : -1;
+    if (complete) {
+        // Fast replies can share a clock tick with publication of the preceding sample.
+        for (auto &reply : received)
+            reply.fresh = false;
+        latest["axis"] = heartbeatFresh(now) ? axis : -1;
         latest["stream"] = driving;
         output("sample", latest);
     }
@@ -124,8 +129,11 @@ QByteArray Session::legacyRequest(int op, QByteArray bytes, bool reply) {
     if (!reply)
         return {};
     return bus
-        .wait([&](const Frame &f) { return !f.ext && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8; },
-              700)
+        .wait(
+            [&](const Frame &f) {
+                return !f.ext && !f.fd && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8;
+            },
+            700)
         .data;
 }
 
@@ -200,6 +208,20 @@ void Session::sendTarget() {
     proto.send(2, mode + 0x80, bytes, 0, 1 << proto.node);
 }
 
+bool Session::isHeartbeat(const Frame &f) const {
+    return f.ext && f.fd == proto.fd && int((f.id >> 2) & 255) == proto.node && ((f.id >> 18) & 255) == 0x48 &&
+           f.data.size() >= 8;
+}
+
+bool Session::heartbeatFresh(Clock::time_point now) const {
+    return heartbeat != Clock::time_point{} && now - heartbeat <= 500ms;
+}
+
+bool Session::driveHealthy(Clock::time_point now) const {
+    return now - lastDrive <= 300ms && heartbeatFresh(now) && axis == 8 && faultSummary == 0 &&
+           latest.value("fault").toInt(-1) == 0;
+}
+
 Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFlag, const std::atomic_bool &cancelFlag,
                  Publish publish)
     : proto{.bus = b, .node = node, .fd = fd, .endpoints = {}, .limits = {}}, bus(b), ended(exitFlag),
@@ -212,9 +234,9 @@ Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFl
         if (trace)
             output("frame", {{"dir", "RX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
         observeQuery(f);
-        if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 18) & 255) != 0x48 || f.data.size() < 8)
+        if (!isHeartbeat(f))
             return;
-        heartbeat = Clock::now();
+        heartbeat = f.receivedAt;
         axis = quint8(f.data[1]) >> 4;
         faultSummary = quint8(f.data[0]) & 31;
     };
@@ -262,11 +284,14 @@ void Session::sample() {
     pair(0x44, "vbus", "ibus");
     pair(0x47, "power", "mechanical");
     auto e = proto.query(0x45, QByteArray(1, 5)).data;
-    require(e.size() >= 8, "故障回包无效");
+    require(e.size() >= 8 && e[0] == 5, "故障回包无效");
     latest["fault"] = int(u32(QByteArrayView(e).sliced(4)));
-    latest["axis"] = axis;
+    latest["axis"] = heartbeatFresh(Clock::now()) ? axis : -1;
     latest["stream"] = driving;
     output("sample", latest);
+    require(!ended && !interruptWait, "操作已中断");
+    require(heartbeatFresh(Clock::now()), "未收到近期心跳，请检查心跳配置");
+    require(faultSummary == 0, "设备心跳报告故障");
 }
 
 void Session::start(int selected, const QJsonObject &values) {
@@ -280,6 +305,7 @@ void Session::start(int selected, const QJsonObject &values) {
     require(!group || (proto.node < 8 && selected < 4), "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
     mode = selected;
     target = proto.control(mode, values);
+    const auto enableAt = Clock::now();
     ownsMotor = true;
     proto.send(3, 0x62, QByteArray(8, 0));
     // Keep the firmware command watchdog fed with zero current until a new closed-loop heartbeat arrives.
@@ -290,17 +316,19 @@ void Session::start(int selected, const QJsonObject &values) {
         try {
             bus.wait(
                 [&](const Frame &f) {
-                    return f.ext && int((f.id >> 2) & 255) == proto.node && ((f.id >> 18) & 255) == 0x48 && axis == 8 &&
-                           faultSummary == 0;
+                    if (!isHeartbeat(f) || f.receivedAt < enableAt)
+                        return false;
+                    require(faultSummary == 0, "使能过程中设备报告故障");
+                    return axis == 8;
                 },
                 10);
             break;
         } catch (const CanTimeout &) {
         }
     }
-    require(!ended && !interruptWait, "使能已取消");
-    driving = true;
     lastDrive = Clock::now();
+    require(!ended && !interruptWait && driveHealthy(lastDrive), "使能已取消或设备反馈异常");
+    driving = true;
     sendTarget();
 }
 

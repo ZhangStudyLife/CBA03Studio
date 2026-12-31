@@ -48,10 +48,7 @@ static QByteArray probeNode(Protocol &proto, bool legacy) {
     }
     proto.seq = (proto.seq + 1) & 3;
     proto.send(5, 0x46, QByteArray(8, 0), proto.seq);
-    return proto.bus
-        .wait(
-            [&](const Frame &r) { return proto.isReply(r, 0x46, proto.seq) && r.fd == proto.fd && r.data.size() >= 8; },
-            180)
+    return proto.bus.wait([&](const Frame &r) { return proto.isReply(r, 0x46, proto.seq) && r.data.size() >= 8; }, 180)
         .data;
 }
 

@@ -17,6 +17,7 @@ class BufferedChannel : public Channel {
 
   protected:
     void enqueue(Frame f) {
+        f.receivedAt = Clock::now();
         std::lock_guard guard(mutex);
         if (frames.size() >= 32768)
             frames.pop_front();

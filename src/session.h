@@ -1,5 +1,6 @@
 #pragma once
 #include "buffered_channel.h"
+#include <array>
 
 class Session {
   public:
@@ -14,6 +15,7 @@ class Session {
     void connectMotor(QByteArray versionReply = {});
     void poll();
     void legacyPoll();
+    bool driveHealthy(Clock::time_point now) const;
     std::chrono::microseconds pollInterval(int bitrate) const;
     void runCommand(QJsonObject command);
     void sendTarget();
@@ -26,13 +28,18 @@ class Session {
     Publish output;
     QJsonObject latest;
     QString hardware;
-    QMap<int, Clock::time_point> received;
-    Clock::time_point publishedAt{};
+    struct Reply {
+        Clock::time_point receivedAt{};
+        bool fresh = false;
+    };
+    std::array<Reply, 0x47 - 0x41 + 1> received{};
     QMap<int, QString> watches;
     int queryIndex = 0, mode = 0;
     QByteArray target;
     bool trace = false, group = false;
     void setWatches(QJsonArray names);
+    bool isHeartbeat(const Frame &frame) const;
+    bool heartbeatFresh(Clock::time_point now) const;
     void observeQuery(const Frame &frame);
     QByteArray legacyRequest(int op, QByteArray bytes, bool reply);
     void legacyCommand(const QJsonObject &command);

@@ -4,6 +4,7 @@
 class RecordingBus final : public BufferedChannel {
   public:
     using BufferedChannel::BufferedChannel;
+    using BufferedChannel::enqueue;
     QList<Frame> sent;
     void send(Frame f) override {
         sent.append(f);
@@ -13,8 +14,93 @@ class RecordingBus final : public BufferedChannel {
     void speed(int, int) override {}
 };
 
+void pollingTest() {
+    std::atomic_bool ended = false, interrupted = false;
+    RecordingBus bus([] { return false; });
+    int samples = 0;
+    Session s(bus, 1, false, ended, interrupted, [&](QString event, QJsonObject) { samples += event == "sample"; });
+    s.proto.gear = 1;
+    bus.observeTx = [&](const Frame &frame) {
+        const auto type = (frame.id >> 18) & 255;
+        bus.enqueue({(type << 18) | (254u << 10) | (1u << 2), frame.data});
+    };
+    for (int i = 0; i < 1001; ++i)
+        s.poll();
+    require(samples == 1000, "fast telemetry lost complete samples");
+}
+
+void preflightTest() {
+    std::atomic_bool ended = false, interrupted = false;
+    RecordingBus bus([] { return false; });
+    Session s(bus, 1, false, ended, interrupted, [](QString, QJsonObject) {});
+    int id = 0;
+    for (auto key : {"gr", "i_max", "v_max", "p_max", "kp_max", "kd_max", "kt", "can_timeout"})
+        s.proto.endpoints["config." + QString(key)] = {{"id", ++id}, {"type", "float"}, {"access", "r"}};
+    s.proto.endpoints["config.pre_calibrated"] = {{"id", 9}, {"type", "bool"}, {"access", "r"}};
+    auto heartbeat = [&](int axis, int flags) {
+        QByteArray bytes(8, 0);
+        bytes[0] = char(flags);
+        bytes[1] = char(axis << 4);
+        bus.enqueue({(6u << 26) | (0x48u << 18) | (1u << 2), bytes});
+    };
+    int flags = -1, subtype = 5, enables = 0, zeros = 0;
+    bool queuedClosedLoop = false;
+    bus.observeTx = [&](const Frame &frame) {
+        const auto type = (frame.id >> 18) & 255;
+        auto reply = [&](QByteArray bytes) {
+            bus.enqueue({(type << 18) | (254u << 10) | (1u << 2) | (frame.id & 3), bytes});
+        };
+        if (type == 0x20) {
+            const auto value = frame.data[2] == 9 ? QByteArray(1, 1) : encodeValue("float", "100");
+            reply(frame.data.left(4) + value);
+        } else if (type == 0x45) {
+            reply(QByteArray(1, char(subtype)).leftJustified(8, 0));
+            if (queuedClosedLoop)
+                heartbeat(8, 0); // Already queued before the enable request.
+        } else if (type >= 0x41 && type <= 0x47) {
+            if (type == 0x41 && flags >= 0)
+                heartbeat(1, flags);
+            reply(QByteArray(8, 0));
+        } else if (type == 0x62)
+            ++enables;
+        else if (type == 0x04 && frame.data == floating(0) && ++zeros == 2)
+            heartbeat(8, 0);
+    };
+    auto start = [&] { s.runCommand({{"op", "start"}, {"mode", 4}, {"values", QJsonObject{{"amps", 1}}}}); };
+    auto reject = [&] {
+        try {
+            start();
+        } catch (const std::runtime_error &) {
+            require(enables == 0 && !s.ownsMotor, "failed preflight enabled the motor");
+            return;
+        }
+        throw std::runtime_error("unsafe preflight accepted");
+    };
+    s.axis = 1;
+    s.faultSummary = 0;
+    s.heartbeat = Session::Clock::now() - std::chrono::seconds(2);
+    reject(); // Last known state is idle but no fresh heartbeat.
+    flags = 1;
+    reject(); // Fault reported by heartbeat despite a clean query.
+    flags = 0;
+    subtype = 0;
+    reject(); // A motor-only response does not confirm the axis fault mask.
+    subtype = 5;
+    queuedClosedLoop = true;
+    start();
+    require(s.driving && enables == 1 && zeros == 2 && bus.sent.back().data == floating(1),
+            "target issued before the post-enable heartbeat");
+    require(s.driveHealthy(s.lastDrive) && !s.driveHealthy(s.lastDrive + std::chrono::milliseconds(301)),
+            "UI pulse timeout");
+    bus.enqueue({(0x45u << 18) | (254u << 10) | (1u << 2), QByteArray::fromHex("0500000000000080")});
+    bus.pump();
+    require(!s.driveHealthy(Session::Clock::now()), "fault query did not inhibit drive before the next heartbeat");
+}
+
 int main() {
     try {
+        pollingTest();
+        preflightTest();
         std::atomic_bool ended = false, interrupted = false;
         RecordingBus bus([] { return false; });
         QList<QString> events;

@@ -63,6 +63,18 @@ void endpointTest() {
     require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
 }
 
+void queryTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 3, false};
+    bus.onSend = [&](const Frame &f) {
+        const auto id = (5u << 26) | (0x45u << 18) | (254u << 10) | (1u << 2);
+        bus.replies.push_back({id, QByteArray::fromHex("0500000000000000")}); // Earlier poll.
+        bus.replies.push_back({id | (f.id & 3), QByteArray::fromHex("0500000000000001"), true, true});
+        bus.replies.push_back({id | (f.id & 3), QByteArray::fromHex("0500000000000002")});
+    };
+    require(protocol.query(0x45, QByteArray(1, 5)).data.back() == 2, "stale or wrong-format fault reply");
+}
+
 void narrowNodeTest() {
     SimulatedBus bus;
     Protocol protocol{bus, 1, 0, false};
@@ -154,6 +166,7 @@ int main() {
     try {
         controlTest();
         endpointTest();
+        queryTest();
         narrowNodeTest();
         descriptorResumeTest(false);
         descriptorResumeTest(true);
