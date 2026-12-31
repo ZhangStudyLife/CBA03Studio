@@ -60,6 +60,18 @@ class FirmwareTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp, self.assertRaises(ValueError):
                 firmware._unpack(buf, Path(temp), firmware._info(COMMIT, FW, HW))
 
+    def test_concurrent_output_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "固件.bin"
+            def compile_while_saving(info):
+                target.write_bytes(b"existing")
+                return b"new build"
+            with patch.object(firmware, "check", return_value={"commit": COMMIT}), \
+                    patch.object(firmware, "build", side_effect=compile_while_saving), self.assertRaises(FileExistsError):
+                firmware.run(COMMIT, target)
+            self.assertEqual(target.read_bytes(), b"existing")
+            self.assertEqual(list(Path(temp).iterdir()), [target])
+
 
 def compare(archive, reference):
     with zipfile.ZipFile(archive) as package:

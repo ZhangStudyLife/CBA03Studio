@@ -84,7 +84,7 @@ def _unpack(archive, root, info):
                 continue
             path = Path(name)
             remaining -= entry.file_size
-            if (not entry.filename.startswith(prefix) or ".." in path.parts or remaining < 0
+            if (not entry.filename.startswith(prefix) or ".." in path.parts or path.is_reserved() or remaining < 0
                     or entry.file_size > 8 * 1024 * 1024):
                 raise ValueError("源码包路径或大小无效")
             target = root / path
@@ -98,10 +98,12 @@ def _unpack(archive, root, info):
 
 def _compile(root, gcc, objcopy):
     def run(program, *args):
-        result = subprocess.run([program, *args], cwd=root, capture_output=True, timeout=180,
-                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        if result.returncode:
-            raise ValueError("固件编译失败\n" + result.stderr[-1500:].decode(errors="replace"))
+        with tempfile.TemporaryFile() as errors:
+            result = subprocess.run([program, *args], cwd=root, stdout=subprocess.DEVNULL, stderr=errors, timeout=180,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            if result.returncode:
+                errors.seek(max(0, errors.tell() - 1500))
+                raise ValueError("固件编译失败\n" + errors.read().decode(errors="replace"))
 
     def files(pattern):
         return sorted(p.relative_to(root).as_posix() for p in root.glob(pattern))
@@ -129,7 +131,7 @@ def _compile(root, gcc, objcopy):
     return (root / "robot_mc.bin").read_bytes()
 
 
-def build(info, archive):
+def build(info, archive=None):
     if info["unreleased"]:
         raise ValueError("官方源码标记为开发版，暂不提供一键构建")
     gcc = shutil.which("arm-none-eabi-gcc")
@@ -138,6 +140,9 @@ def build(info, archive):
         raise ValueError("请先将 Arm GNU Toolchain 的 arm-none-eabi-gcc 和 objcopy 加入 PATH")
     with tempfile.TemporaryDirectory(prefix="cba03-") as temporary:
         root = Path(temporary)
+        if archive is None:
+            archive = root / "source.zip"
+            archive.write_bytes(_fetch(f"https://codeload.github.com/{REPOSITORY}/zip/{info['commit']}", 16 * 1024 * 1024))
         try:
             _unpack(archive, root, info)
         except (KeyError, BadZipFile) as exc:
@@ -148,6 +153,8 @@ def build(info, archive):
     sp, pc = struct.unpack_from("<II", image)
     if not (0x20000000 < sp <= 0x20024000 and not sp & 3 and pc & 1 and APP_BASE + 8 <= pc < APP_BASE + len(image)):
         raise ValueError("构建结果的向量表无效")
+    if struct.unpack_from("<H", image, pc - 1 - APP_BASE)[0] == 0xffff:
+        raise ValueError("构建结果的复位入口为空")
     return image
 
 
@@ -160,11 +167,13 @@ def run(commit=None, output=None):
     if commit is not None:
         if commit != info["commit"]:
             raise ValueError("官方分支已更新或提交号不匹配，请重新检查")
-        with tempfile.TemporaryFile() as archive:
-            archive.write(_fetch(f"https://codeload.github.com/{REPOSITORY}/zip/{commit}", 16 * 1024 * 1024))
-            archive.seek(0)
-            image = build(info, archive)
-        with output.open("xb") as target:
-            target.write(image)
+        image = build(info)
+        # Publish only a complete application. On Windows rename refuses an existing destination.
+        with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+            partial = Path(stage) / "application.part"
+            partial.write_bytes(image)
+            if output.exists():
+                raise FileExistsError("目标文件已存在，请选择新文件")
+            partial.rename(output)
         info.update(path=str(output.resolve()), size=len(image), sha256=hashlib.sha256(image).hexdigest())
     return info
