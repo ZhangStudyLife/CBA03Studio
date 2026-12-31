@@ -293,6 +293,17 @@ void Protocol::loadLimits() {
         limits["tau"] = limits["i_max"] * limits["kt"] * gear;
     require(limits["tau"] <= std::numeric_limits<float>::max(), "实机力矩量程无效");
 }
+double Protocol::mitPositionRange(const QJsonObject &values) const {
+    const double configured = limits.value("p_max");
+    if (configured > 0)
+        return configured;
+    // Unreleased 1.0.7 images exist with both scales and the same descriptor CRC.
+    if (firmware > 0 && firmware <= 0x010006)
+        return 1;
+    const auto range = values.value("mitRange").toDouble();
+    require(range == 1 || range == 12.5, "请按本机固件构建选择 MIT 无软限位量程");
+    return range;
+}
 QByteArray Protocol::control(int mode, const QJsonObject &v) {
     auto number = [&](const char *key) {
         const auto field = v.value(QLatin1StringView(key));
@@ -327,16 +338,7 @@ QByteArray Protocol::control(int mode, const QJsonObject &v) {
         require(std::isfinite(hi) && hi > lo && x >= lo && x <= hi, "MIT 目标超出当前固件量程");
         return quint64(qRound64((x - lo) / (hi - lo) * ((1u << bits) - 1)));
     };
-    double pm = limits["p_max"];
-    if (pm <= 0) {
-        // Unreleased 1.0.7 images exist with both scales.
-        if (firmware > 0 && firmware <= 0x010006)
-            pm = 1;
-        else {
-            pm = v["mitRange"].toDouble();
-            require(pm == 1 || pm == 12.5, "请按本机固件构建选择 MIT 无软限位量程");
-        }
-    }
+    const double pm = mitPositionRange(v);
     double vm = limits["v_max"] > 0 ? limits["v_max"] : 1.0;
     auto gain = [&](double value, double limit) {
         // A zero configured gain still admits zero, encoded as zero in the firmware's unit-width field.

@@ -40,6 +40,7 @@ class Session {
     };
     QMap<int, Watch> watches;
     int queryIndex = 0, mode = 0;
+    double activeMitRange = 0;
     QByteArray target;
     bool trace = false, group = false;
     void setWatches(QJsonArray names);

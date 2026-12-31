@@ -212,9 +212,14 @@ void Session::legacyCommand(const QJsonObject &c) {
     hex.remove(' ');
     require(QRegularExpression("^[0-9a-fA-F]{16}$").match(hex).hasMatch(), "MIT 帧需要 8 个十六进制字节");
     auto bytes = QByteArray::fromHex(hex.toLatin1());
-    if (bytes == QByteArray(7, char(0xff)) + char(0xfc))
+    const bool special = bytes.startsWith(QByteArray(7, char(0xff)));
+    if (special && quint8(bytes.back()) == 0xfc)
         ownsMotor = true;
     legacyRequest(0, bytes, false);
+    if (special && quint8(bytes.back()) == 0xfd)
+        ownsMotor = false;
+    if (special && quint8(bytes.back()) == 0xff)
+        ended = true;
 }
 
 void Session::sendTarget() {
@@ -325,6 +330,7 @@ void Session::start(int selected, const QJsonObject &values) {
     require(!group || (proto.node < 8 && selected < 4), "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
     mode = selected;
     target = proto.control(mode, values);
+    activeMitRange = mode == 0 ? proto.mitPositionRange(values) : 0;
     const auto enableAt = Clock::now();
     ownsMotor = true;
     proto.send(3, 0x62, QByteArray(8, 0));
@@ -363,6 +369,7 @@ void Session::runCommand(QJsonObject c) {
         stop(op == "estop");
         return;
     }
+    require(!ended && !interruptWait, "操作已中断");
     if (op == "watch") {
         setWatches(c["names"].toArray());
         return;
@@ -383,7 +390,9 @@ void Session::runCommand(QJsonObject c) {
     }
     if (op == "update") {
         require(driving && c["mode"].toInt(-1) == mode, "连续控制未运行或模式已改变");
-        target = proto.control(mode, c["values"].toObject());
+        const auto values = c["values"].toObject();
+        require(mode != 0 || proto.mitPositionRange(values) == activeMitRange, "更改 MIT 位置量程前请先停止连续控制");
+        target = proto.control(mode, values);
         return;
     }
     require(!driving, "请先停止连续控制");

@@ -69,6 +69,7 @@ struct Protocol {
     QString write(const QString &name, const QString &value);
     void action(const QString &name);
     void loadLimits();
+    double mitPositionRange(const QJsonObject &values) const;
     QByteArray control(int mode, const QJsonObject &values);
     QJsonObject ep(const QString &name) const;
 };

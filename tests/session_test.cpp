@@ -75,7 +75,8 @@ void preflightTest() {
             bus.enqueue({(type << 18) | (254u << 10) | (1u << 2) | (frame.id & 3), bytes});
         };
         if (type == 0x20) {
-            const auto value = frame.data[2] == 9 ? QByteArray(1, 1) : encodeValue("float", "100");
+            const auto value =
+                frame.data[2] == 9 ? QByteArray(1, 1) : encodeValue("float", frame.data[2] == 4 ? "0" : "100");
             reply(frame.data.left(4) + value);
         } else if (type == 0x45) {
             reply(QByteArray(1, char(subtype)).leftJustified(8, 0));
@@ -119,6 +120,23 @@ void preflightTest() {
     bus.enqueue({(0x45u << 18) | (254u << 10) | (1u << 2), QByteArray::fromHex("0500000000000080")});
     bus.pump();
     require(!s.driveHealthy(Session::Clock::now()), "fault query did not inhibit drive before the next heartbeat");
+    s.stop();
+
+    s.proto.firmware = 0x010007;
+    zeros = 0;
+    queuedClosedLoop = false;
+    QJsonObject target{{"p", 0.5}, {"mitRange", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}};
+    s.runCommand({{"op", "start"}, {"mode", 0}, {"values", target}});
+    target["p"] = 0.25;
+    s.runCommand({{"op", "update"}, {"mode", 0}, {"values", target}});
+    target["mitRange"] = 12.5;
+    try {
+        s.runCommand({{"op", "update"}, {"mode", 0}, {"values", target}});
+        throw std::logic_error("changed the active MIT scale");
+    } catch (const std::runtime_error &e) {
+        require(QString::fromUtf8(e.what()).contains("量程"), "unexpected live scale error");
+    }
+    s.stop();
 }
 
 void configurationTest() {
@@ -201,6 +219,10 @@ int main() {
         s.legacy = true;
         s.runCommand({{"op", "stop"}});
         require(!s.ownsMotor && !bus.sent.last().ext && bus.sent.last().data.toHex() == "02", "legacy stop encoding");
+        s.runCommand({{"op", "legacy"}, {"opcode", 0}, {"hex", "FFFFFFFFFFFFFFFC"}});
+        require(s.ownsMotor, "legacy packed enable did not take ownership");
+        s.runCommand({{"op", "legacy"}, {"opcode", 0}, {"hex", "FFFFFFFFFFFFFFFD"}});
+        require(!s.ownsMotor, "legacy packed disable retained ownership");
         const auto sent = bus.sent.size();
         for (const auto &command : {QJsonObject{{"op", "legacy"}, {"opcode", 5}, {"a", 1e100}, {"b", 1}},
                                     QJsonObject{{"op", "legacy"}, {"opcode", 1}, {"a", 1}}}) {
@@ -211,6 +233,8 @@ int main() {
                 require(bus.sent.size() == sent, "invalid legacy command reached the bus");
             }
         }
+        s.runCommand({{"op", "legacy"}, {"opcode", 0}, {"hex", "FFFFFFFFFFFFFFFF"}});
+        require(ended, "legacy reboot did not end the application session");
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;
