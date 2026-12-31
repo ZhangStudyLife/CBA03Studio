@@ -17,7 +17,7 @@ if($GsUsb){
     if(!$Dist){$Dist=Join-Path $PSScriptRoot 'build/gsusb-dist'}
 }
 if(!$Dist){$Dist=Join-Path $PSScriptRoot 'dist'}
-$dist=[IO.Path]::GetFullPath($Dist)
+$dist=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dist)
 $channel=if ($GsUsb) { 'CBA03Studio-gsusb' } else { 'CBA03Studio' }
 $marker=Join-Path $dist 'studio-channel.txt'
 if ((Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker -Raw).Trim() -cne $channel) {
