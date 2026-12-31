@@ -213,7 +213,7 @@ void Window::refresh() {
     apply->setEnabled(ready && stream && !busy && validFeedback);
     modeBox->setDisabled(stream || busy);
     mitRange->setDisabled(stream || busy);
-    stop->setEnabled(active && !recovery && !flashing && !closing);
+    stop->setEnabled(active && ready && !recovery && !flashing && !closing);
     estop->setEnabled(stop->isEnabled() && !legacy);
     const int row = endpointModel->rowFor(selected());
     const auto type = endpointModel->index(row, EndpointModel::Type).data().toString();
@@ -648,12 +648,14 @@ void Window::handle(const QJsonObject &o) {
         endpointModel->setValue(key, value);
         log(key + " = " + value);
     } else if (e == "frame") {
-        // Timestamp on receipt, then lay out one bounded batch per display update.
+        // Use Link's timestamp when a batch spans multiple bus events.
         if (pendingTrace.isEmpty())
             traceTimer.start(33);
         if (pendingTrace.size() == raw->maximumBlockCount())
             pendingTrace.removeFirst();
-        pendingTrace.append(QTime::currentTime().toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() + "   " +
+        const auto stamp = o.value("timeMs").toInteger(-1);
+        const auto time = stamp >= 0 ? QDateTime::fromMSecsSinceEpoch(stamp).time() : QTime::currentTime();
+        pendingTrace.append(time.toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() + "   " +
                             o["id"].toString().toUpper() + "   " + o["data"].toString());
         return;
     } else if (e == "backup") {

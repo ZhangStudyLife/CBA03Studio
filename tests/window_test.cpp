@@ -232,6 +232,12 @@ class WindowTest {
         require(w.raw->blockCount() == 400 && w.raw->document()->firstBlock().text().endsWith("RX   1A   125") &&
                     w.raw->document()->lastBlock().text().endsWith("RX   1A   524"),
                 "trace burst lost ordering or newest frames");
+        const qint64 stamp = 1700000000123;
+        w.handle({{"event", "frame"}, {"dir", "TX"}, {"id", "1a"}, {"data", "ab"}, {"timeMs", stamp}});
+        w.flushTrace();
+        require(w.raw->document()->lastBlock().text().startsWith(
+                    QDateTime::fromMSecsSinceEpoch(stamp).time().toString("HH:mm:ss.zzz")),
+                "batched trace lost original timestamp");
         w.handle({{"event", "version"}, {"fw", "1.0.7"}});
         const int signal = w.signalBox[1]->findData("telemetry.iq");
         w.signalBox[1]->setCurrentIndex(signal);
@@ -261,7 +267,9 @@ class WindowTest {
     static void session(Window &w) {
         w.node->setValue(127);
         w.connectDevice();
+        require(!w.stop->isEnabled() && !w.estop->isEnabled() && w.link->isEnabled(), "stop offered before handshake");
         until([&] { return w.ready && w.lastSample >= 0; }, "no descriptor or telemetry from simulated link");
+        require(w.stop->isEnabled() && w.estop->isEnabled() && w.flashBtn->isEnabled(), "connected controls");
         require(w.table->model()->rowCount() == 17 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
                 "telemetry did not reach workspace");
         w.send({{"op", "write"}, {"name", "config.gr"}, {"value", "8"}});
