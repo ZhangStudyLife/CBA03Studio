@@ -22,7 +22,8 @@ void Session::setWatches(QJsonArray names) {
             !ep->value("access").toString().contains('r'))
             continue;
         const auto type = ep->value("type").toString();
-        if (type == "double" || type.endsWith("64") || type == "function" || type == "void")
+        const int width = endpointWidth(type);
+        if (width == 0 || width > 4)
             continue;
         const auto id = ep->value("id").toInt();
         watches.insert(id, {name, type, QByteArray(1, 0) + be16(id) + char(4) + be32(0)});

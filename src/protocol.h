@@ -75,6 +75,7 @@ struct Protocol {
 quint16 descriptorCrc(QByteArrayView b);
 int checkedNodeId(const QString &value);
 bool mayRestartDevice(const QString &action);
+int endpointWidth(const QString &type);
 QByteArray encodeValue(QString type, QString value);
 QString decodeValue(QString type, QByteArrayView value);
 void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress,

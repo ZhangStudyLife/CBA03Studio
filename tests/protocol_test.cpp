@@ -169,31 +169,72 @@ void narrowNodeTest() {
             "node ID readback with 8-bit descriptor");
 }
 
+const QJsonObject nodeEndpoint{{"id", 1}, {"name", "config.can_id"}, {"type", "int32"}, {"access", "rw"}};
+constexpr quint32 descriptorReply = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+
+void descriptorHeader(SimulatedBus &bus, const QByteArray &json, bool changed = false) {
+    QByteArray meta(8, 0);
+    qToLittleEndian(quint32(json.size()), meta.data() + 2);
+    qToLittleEndian(quint16(descriptorCrc(json) + changed), meta.data() + 6);
+    bus.replies.push_back({descriptorReply, meta});
+}
+
+void descriptorChunk(SimulatedBus &bus, const QByteArray &json, int offset) {
+    QByteArray header(2, 0);
+    qToLittleEndian(quint16(offset), header.data());
+    bus.replies.push_back({descriptorReply, header + json.mid(offset, 6).leftJustified(6, 0)});
+}
+
+void descriptorValidationTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 2, 0, false};
+    QJsonObject extra{{"id", 2}, {"name", "config.gr"}, {"type", "float"}, {"access", "rw"}};
+    bool corrupt = false;
+    bus.onSend = [&](const Frame &) {
+        const auto json = QJsonDocument(QJsonArray{nodeEndpoint, extra}).toJson(QJsonDocument::Compact);
+        descriptorHeader(bus, json, corrupt);
+        for (int i = 0; i < json.size(); i += 6)
+            descriptorChunk(bus, json, i);
+    };
+    protocol.describe();
+    require(protocol.endpoints.size() == 2, "valid endpoint table rejected");
+    for (const auto &change : {QJsonObject{{"id", 1}}, QJsonObject{{"name", "config.can_id"}}, QJsonObject{{"id", 0}},
+                               QJsonObject{{"id", 65537}}, QJsonObject{{"id", 1.5}}, QJsonObject{{"name", ""}},
+                               QJsonObject{{"access", "wrong"}}, QJsonObject{{"type", "function"}}}) {
+        const auto key = change.constBegin().key();
+        const auto original = extra.value(key);
+        extra[key] = change.value(key);
+        expectRejected([&] { protocol.describe(); }, "unsafe endpoint mapping accepted");
+        require(protocol.endpoints.isEmpty(), "failed refresh retained stale endpoint addresses");
+        extra[key] = original;
+    }
+    corrupt = true;
+    expectRejected([&] { protocol.describe(); }, "incorrect descriptor CRC accepted");
+    corrupt = false;
+    extra["type"] = "custom32";
+    protocol.describe();
+    int sent = 0;
+    bus.onSend = [&](const Frame &) { ++sent; };
+    expectRejected([&] { protocol.write("config.gr", "1"); }, "unknown type treated as integer");
+    require(sent == 0, "unknown endpoint type reached the bus");
+}
+
 void descriptorResumeTest(bool changed) {
     SimulatedBus bus;
     Protocol protocol{bus, 2, 0, false};
-    const QByteArray json = R"([{"id":1,"name":"config.can_id"}])";
-    const quint32 replyId = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+    const auto json = QJsonDocument(QJsonArray{nodeEndpoint}).toJson(QJsonDocument::Compact);
     int requests = 0;
-    auto chunk = [&](int offset) {
-        QByteArray data(2, 0);
-        qToLittleEndian(quint16(offset), data.data());
-        bus.replies.push_back({replyId, data + json.mid(offset, 6).leftJustified(6, 0)});
-    };
     bus.onSend = [&](const Frame &f) {
         const int offset = int(qFromLittleEndian<quint32>(f.data));
         require(++requests <= 2 && offset == (requests == 1 ? 0 : 6), "unexpected descriptor resume offset");
         if (requests == 2) {
-            chunk(18); // Still arriving from the previous request after the receive queue was flushed.
-            chunk(0);  // The first JSON chunk also starts with two zero bytes.
+            descriptorChunk(bus, json, 18); // Late data from the previous request.
+            descriptorChunk(bus, json, 0);  // The first JSON chunk also starts with two zero bytes.
         }
-        QByteArray meta(8, 0);
-        qToLittleEndian(quint32(json.size()), meta.data() + 2);
-        qToLittleEndian(quint16(descriptorCrc(json) + (changed && requests == 2)), meta.data() + 6);
-        bus.replies.push_back({replyId, meta});
+        descriptorHeader(bus, json, changed && requests == 2);
         for (int i = offset; i < json.size(); i += 6)
             if (requests != 1 || i != 6)
-                chunk(i);
+                descriptorChunk(bus, json, i);
     };
     try {
         protocol.describe();
@@ -209,28 +250,23 @@ void descriptorResumeTest(bool changed) {
 void descriptorTimeoutTest() {
     SimulatedBus bus;
     Protocol protocol{bus, 2, 0, false};
-    const QByteArray json = R"([{"id":1,"name":"config.can_id"}])";
-    const quint32 replyId = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+    const auto json = QJsonDocument(QJsonArray{nodeEndpoint}).toJson(QJsonDocument::Compact);
+    const int finalOffset = int((json.size() - 1) / 6) * 6;
     QList<int> offsets;
     bus.onSend = [&](const Frame &f) {
         const int offset = int(qFromLittleEndian<quint32>(f.data));
         offsets << offset;
         if (offsets.size() == 1)
             return; // The descriptor header was lost.
-        QByteArray meta(8, 0);
-        qToLittleEndian(quint32(json.size()), meta.data() + 2);
-        qToLittleEndian(descriptorCrc(json), meta.data() + 6);
-        bus.replies.push_back({replyId, meta});
+        descriptorHeader(bus, json);
         for (int i = offset; i < json.size(); i += 6) {
             if (offsets.size() == 2 && i + 6 >= json.size())
                 break; // The final chunk was lost, so no gap can be observed.
-            QByteArray header(2, 0);
-            qToLittleEndian(quint16(i), header.data());
-            bus.replies.push_back({replyId, header + json.mid(i, 6).leftJustified(6, 0)});
+            descriptorChunk(bus, json, i);
         }
     };
     protocol.describe();
-    require(offsets == QList<int>{0, 0, 30} && protocol.endpoints.contains("config.can_id"),
+    require(offsets == QList<int>{0, 0, finalOffset} && protocol.endpoints.contains("config.can_id"),
             "descriptor timeouts did not resume from the last complete chunk");
 
     int attempts = 0;
@@ -251,6 +287,7 @@ int main() {
         writeVerificationTest();
         queryTest();
         narrowNodeTest();
+        descriptorValidationTest();
         descriptorResumeTest(false);
         descriptorResumeTest(true);
         descriptorTimeoutTest();

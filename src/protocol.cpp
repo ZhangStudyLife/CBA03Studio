@@ -39,6 +39,7 @@ quint16 descriptorCrc(QByteArrayView b) {
     return crc;
 }
 void Protocol::describe() {
+    endpoints.clear();
     QByteArray json;
     int total = 0;
     quint16 crc = 0;
@@ -87,15 +88,26 @@ void Protocol::describe() {
         }
     }
     require(descriptorCrc(json) == crc, "端点表 CRC 校验失败");
-    auto list = QJsonDocument::fromJson(json).array();
+    const auto list = QJsonDocument::fromJson(json).array();
     QMap<QString, QJsonObject> found;
+    QSet<int> ids;
+    ids.reserve(list.size());
     for (auto v : list) {
-        auto o = v.toObject();
-        if (o.contains("id"))
-            found.insert(o["name"].toString(), o);
+        const auto o = v.toObject();
+        if (!o.contains("id"))
+            continue;
+        const auto name = o["name"].toString(), type = o["type"].toString(), access = o["access"].toString();
+        const int id = o["id"].toInt(-1);
+        require(!name.isEmpty() && !type.isEmpty() && id > 0 && id <= std::numeric_limits<quint16>::max(),
+                "端点名称、编号或类型无效");
+        require(access == "w" || ((access == "r" || access == "rw") && type != "function" && type != "void"),
+                "端点权限无效");
+        require(!ids.contains(id) && !found.contains(name), "端点名称或编号重复");
+        ids.insert(id);
+        found.insert(name, o);
     }
     require(found.contains("config.can_id"), "设备未提供 robot_mc 端点表");
-    endpoints = found;
+    endpoints = std::move(found);
 }
 QJsonObject Protocol::ep(const QString &name) const {
     const auto it = endpoints.constFind(name);
@@ -103,16 +115,21 @@ QJsonObject Protocol::ep(const QString &name) const {
         throw std::runtime_error(("当前固件无端点 " + name).toStdString());
     return it.value();
 }
-static int width(const QString &t) {
-    if (t == "bool" || t.endsWith("8"))
+int endpointWidth(const QString &t) {
+    if (t == "bool" || t == "int8" || t == "uint8")
         return 1;
-    if (t.endsWith("16"))
+    if (t == "int16" || t == "uint16")
         return 2;
-    if (t == "float" || t.endsWith("32"))
+    if (t == "float" || t == "int32" || t == "uint32")
         return 4;
-    if (t == "double" || t.endsWith("64"))
+    if (t == "double" || t == "int64" || t == "uint64")
         return 8;
-    throw std::runtime_error("不支持该端点类型");
+    return 0;
+}
+static int width(const QString &type) {
+    const int size = endpointWidth(type);
+    require(size > 0, "不支持该端点类型");
+    return size;
 }
 QByteArray encodeValue(QString t, QString v) {
     int n = width(t);
