@@ -165,8 +165,10 @@ QJsonObject Window::values() const {
     return v;
 }
 bool Window::confirm(QString text) {
-    return QMessageBox::question(this, "确认操作", text, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) ==
-           QMessageBox::Yes;
+    QMessageBox dialog(QMessageBox::Question, "确认操作", text, QMessageBox::Yes | QMessageBox::Cancel, this);
+    dialog.setTextFormat(Qt::PlainText);
+    dialog.setDefaultButton(QMessageBox::Cancel);
+    return dialog.exec() == QMessageBox::Yes;
 }
 void Window::log(QString s) {
     notice->setText(s);
@@ -373,7 +375,13 @@ void Window::restoreConfiguration(const QString &path) {
         log("不支持的备份格式或内容为空");
         return;
     }
-    if (backup.contains("hardware") && backup["hardware"] != hardwareVersion) {
+    QString board = backup["hardware"].toString();
+    if (!backup.contains("hardware")) {
+        // Earlier Studio backups stored both versions in the connection label.
+        static const QRegularExpression previous(R"(^HW\s+(\d+\.\d+\.\d+)\s+FW\s+)");
+        board = previous.match(backup["version"].toString()).captured(1);
+    }
+    if ((backup.contains("hardware") || !board.isEmpty()) && board != hardwareVersion) {
         log("配置备份与当前硬件版本不匹配");
         return;
     }
@@ -385,6 +393,8 @@ void Window::restoreConfiguration(const QString &path) {
     auto question = QString("将 %1 个配置项写入节点 %2 的 RAM 并读回核对？中途失败时已写入的项会保留。")
                         .arg(values.size())
                         .arg(node->value());
+    if (board.isEmpty())
+        question += "\n旧备份未注明硬件版本，请确认与当前设备匹配。";
     const auto next = values["config.can_id"].toString();
     if (!next.isEmpty() && next != QString::number(node->value()))
         question += "\n恢复后节点号将改为 " + next + "，请确认总线上该地址未被占用。";
@@ -415,9 +425,12 @@ void Window::chooseFirmware() {
         return;
     }
     const auto digest = QString::fromLatin1(firmwareSha256(image));
-    const auto target =
+    auto target =
         recovery ? QString("引导模式无法读取硬件版本，请确认目标是 CBA03 4.2.89。")
                  : QString("节点 %1 · HW %2 · 当前 FW %3").arg(node->value()).arg(hardwareVersion, firmwareVersion);
+    const auto build = firmwarePanel->buildDescription(path);
+    if (!build.isEmpty())
+        target += "\n" + build;
     if (!confirm(QString("%1\n%2\n应用镜像 %3 字节，擦除页 %4–%5。\nSHA-256  %6\n\n"
                          "请备份配置，总线只接这一台电机并保持供电。读回校验通过后会启动新固件。确认写入？")
                      .arg(target, path)

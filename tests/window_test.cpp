@@ -68,8 +68,19 @@ class WindowTest {
         QJsonObject snapshot{{"version", "1.1.6"}, {"commit", QString(40, 'a')}, {"unreleased", false}};
         panel->acceptSource(snapshot);
         require(!panel->revisionChanged, "first check cannot identify a change");
+        auto built = snapshot;
+        panel->output = QDir::temp().filePath("older.bin");
+        built["path"] = panel->output;
+        built["sha256"] = QString(64, 'c');
+        panel->acceptSource(built);
+        const auto suggested = panel->suggestedPath();
+        require(suggested == panel->output, "matching build not suggested");
+        panel->output.clear();
         snapshot["commit"] = QString(40, 'b');
         panel->acceptSource(snapshot);
+        require(panel->suggestedPath().isEmpty() && panel->expectedDigest(suggested) == QString(64, 'c') &&
+                    panel->buildDescription(suggested).contains("aaaaaaaa"),
+                "stale build offered for a new commit");
         require(panel->revisionChanged && w.notice->text().contains("bbbbbbbb"), "missed same-version revision");
         panel->acceptSource(snapshot);
         require(!panel->revisionChanged, "unchanged commit notified twice");
@@ -290,6 +301,9 @@ class WindowTest {
             require(!w.busy && w.notice->text().contains(reason), "invalid backup not rejected");
         };
         saved["hardware"] = "4.2.98";
+        reject(QJsonDocument(saved).toJson(), "硬件版本不匹配");
+        saved.remove("hardware");
+        saved["version"] = "HW 4.2.98     FW 1.0.7";
         reject(QJsonDocument(saved).toJson(), "硬件版本不匹配");
         reject(QByteArray(maxLinkLineBytes + 1, ' '), "通信长度限制");
         w.send({{"op", "restore"}, {"values", QJsonObject{{"config.gr", "9"}}}});

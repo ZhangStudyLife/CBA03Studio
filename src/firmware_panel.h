@@ -17,8 +17,9 @@ class FirmwarePanel final : public QGroupBox {
     std::function<void(QString)> notify;
     void setDevice(const QString &hardware, const QString &version);
     bool active() const { return job.state() != QProcess::NotRunning; }
-    QString suggestedPath() const { return builtPath; }
+    QString suggestedPath() const;
     QString expectedDigest(const QString &path) const;
+    QString buildDescription(const QString &path) const;
 
   private:
     friend class WindowTest;
@@ -27,8 +28,8 @@ class FirmwarePanel final : public QGroupBox {
     QLabel *summary;
     QProcess job;
     QTimer limit;
-    QJsonObject source;
-    QString deviceHardware, deviceVersion, output, builtPath, digest;
+    QJsonObject source, lastBuild;
+    QString deviceHardware, deviceVersion, output;
     bool revisionChanged = false;
     void acceptSource(const QJsonObject &result);
     void run(const QString &target = {});

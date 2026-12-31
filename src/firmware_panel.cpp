@@ -78,8 +78,21 @@ void FirmwarePanel::setDevice(const QString &hardware, const QString &version) {
         refresh();
 }
 
+QString FirmwarePanel::suggestedPath() const {
+    return !active() && !source.isEmpty() && source["commit"] == lastBuild["commit"] ? lastBuild["path"].toString()
+                                                                                     : QString();
+}
+
 QString FirmwarePanel::expectedDigest(const QString &path) const {
-    return !builtPath.isEmpty() && QFileInfo(path) == QFileInfo(builtPath) ? digest : QString();
+    return !lastBuild.isEmpty() && QFileInfo(path) == QFileInfo(lastBuild["path"].toString())
+               ? lastBuild["sha256"].toString()
+               : QString();
+}
+
+QString FirmwarePanel::buildDescription(const QString &path) const {
+    if (expectedDigest(path).isEmpty())
+        return {};
+    return QString("本地构建 FW %1 · %2").arg(lastBuild["version"].toString(), lastBuild["commit"].toString().left(8));
 }
 
 void FirmwarePanel::refresh() {
@@ -105,8 +118,9 @@ void FirmwarePanel::refresh() {
         text += " · 当前 FW " + deviceVersion;
         text += diff > 0 ? "，上游版本较新" : diff < 0 ? "，当前版本较新" : "，版本号相同";
     }
-    if (!source.value("path").toString().isEmpty())
-        text += "\n已生成 " + QFileInfo(builtPath).fileName() + "，可通过“应用固件升级”选择。";
+    const auto path = suggestedPath();
+    if (!path.isEmpty())
+        text += "\n已生成 " + QFileInfo(path).fileName() + "，可通过“应用固件升级”选择。";
     summary->setText(text);
 }
 
@@ -135,7 +149,8 @@ void FirmwarePanel::finish(int exitCode) {
     if (exitCode || result["hardware"] != Cba03::hardware ||
         !QRegularExpression("^[0-9a-f]{40}$").match(result["commit"].toString()).hasMatch() ||
         result["version"].toString().isEmpty() || !result["unreleased"].isBool() ||
-        (!output.isEmpty() && (source["commit"] != result["commit"] || result["sha256"].toString().size() != 64))) {
+        (!output.isEmpty() && (source["commit"] != result["commit"] || result["sha256"].toString().size() != 64 ||
+                               QFileInfo(output) != QFileInfo(result["path"].toString())))) {
         refresh();
         if (timedOut)
             error = "操作超时，请检查网络或编译工具链";
@@ -148,9 +163,8 @@ void FirmwarePanel::finish(int exitCode) {
 void FirmwarePanel::acceptSource(const QJsonObject &result) {
     source = result;
     if (!output.isEmpty()) {
-        builtPath = output;
-        digest = result["sha256"].toString();
-        summary->setToolTip(builtPath + "\nSHA-256  " + digest);
+        lastBuild = result;
+        summary->setToolTip(output + "\nSHA-256  " + result["sha256"].toString());
     } else {
         const auto commit = result.value("commit").toString();
         QSettings settings;
