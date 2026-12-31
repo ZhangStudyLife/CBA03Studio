@@ -6,7 +6,6 @@ class SimulatedAdapter final : public AdapterChannel {
     QMap<int, QByteArray> defaults;
     QMap<int, QMap<int, QByteArray>> devices;
     QMap<QString, int> ids;
-    int axis = 1;
 
   public:
     explicit SimulatedAdapter(std::function<bool()> cancel) : AdapterChannel(std::move(cancel)) {
@@ -25,6 +24,7 @@ class SimulatedAdapter final : public AdapterChannel {
             add("config." + QString(key), "float", "r", "100");
         add("telemetry.position", "float", "r", "0");
         add("telemetry.mode", "int32", "r", "0");
+        add("telemetry.fault", "uint32", "r", "0");
         for (auto name : {"action.clear_fault", "action.motor_mode", "action.idle_mode"})
             add(name, "function", "w", "");
         descriptor = QJsonDocument(endpoints).toJson(QJsonDocument::Compact);
@@ -43,6 +43,12 @@ class SimulatedAdapter final : public AdapterChannel {
         int type = (f.id >> 18) & 255;
         const auto node = (f.id >> 10) & 255;
         const auto master = (f.id >> 2) & 255;
+        const int mode = ids["telemetry.mode"];
+        if (type == 0xc0 && node == 255) {
+            for (auto &device : devices)
+                device[mode] = encodeValue("int32", "0");
+            return;
+        }
         if (!devices.contains(node)) {
             devices.insert(node, defaults);
             devices[node][ids["config.can_id"]] = encodeValue("int32", QString::number(node));
@@ -54,11 +60,12 @@ class SimulatedAdapter final : public AdapterChannel {
         };
         auto heartbeat = [&] {
             QByteArray data(8, 0);
+            const int axis = values[mode] == encodeValue("int32", "2") ? 8 : 1;
             data[1] = char(axis << 4);
-            enqueue({(6u << 26) | (0x48u << 18) | (1u << 2), data, true, f.fd});
+            enqueue({(6u << 26) | (0x48u << 18) | (master << 10) | (node << 2), data, true, f.fd});
         };
-        if (type == 0x62 || type == 0x63 || type == 0xc0) {
-            axis = type == 0x62 ? 8 : 1;
+        if (type == 0x62 || type == 0x63) {
+            values[mode] = encodeValue("int32", type == 0x62 ? "2" : "0");
             heartbeat();
         } else if (type == 0x46)
             reply(type, be32(0x010002) + be32(0x010007));
@@ -75,7 +82,7 @@ class SimulatedAdapter final : public AdapterChannel {
         } else if (type == 0x20 || type == 0x21) {
             int id = qFromBigEndian<quint16>(f.data.constData() + 1);
             if (id == ids["action.motor_mode"] || id == ids["action.idle_mode"])
-                values[ids["telemetry.mode"]] = encodeValue("int32", id == ids["action.motor_mode"] ? "2" : "0");
+                values[mode] = encodeValue("int32", id == ids["action.motor_mode"] ? "2" : "0");
             else if (type == 0x21)
                 values[id] = f.data.mid(4);
             reply(type, f.data.left(4) + values.value(id));

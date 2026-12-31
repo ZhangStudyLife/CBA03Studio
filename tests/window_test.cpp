@@ -134,9 +134,10 @@ class WindowTest {
                 "failed launch controls");
     }
     static void session(Window &w) {
+        w.node->setValue(127);
         w.connectDevice();
         until([&] { return w.ready && w.lastSample >= 0; }, "no descriptor or telemetry from simulated link");
-        require(w.table->rowCount() == 16 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
+        require(w.table->rowCount() == 17 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
                 "telemetry did not reach workspace");
         w.send({{"op", "write"}, {"name", "config.gr"}, {"value", "8"}});
         auto row = w.rowOf.value("config.gr", -1);
