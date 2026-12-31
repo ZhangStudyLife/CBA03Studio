@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import filecmp
+import hashlib
 import os
 import shutil
 import subprocess
@@ -37,9 +38,33 @@ def download(url, target):
                     "--output", str(target), url], check=True)
 
 
+def reuse_sources(bundle, folder, wanted):
+    """Only reuse downloads from the verified source ZIP built earlier in this job."""
+    expected = os.environ.get("CBA03_REUSE_SOURCES_SHA256", "").lower()
+    if not bundle or not expected:
+        return
+    try:
+        with bundle.open("rb") as raw:
+            if hashlib.file_digest(raw, "sha256").hexdigest() != expected:
+                print("Source ZIP digest mismatch, downloading fresh sources.")
+                return
+            raw.seek(0)
+            with zipfile.ZipFile(raw) as previous, tempfile.TemporaryDirectory(dir=folder) as stage:
+                names = wanted.intersection(previous.namelist())
+                for name in names:
+                    with previous.open(name) as entry, (Path(stage) / name).open("wb") as output:
+                        shutil.copyfileobj(entry, output)
+                for name in names:
+                    (Path(stage) / name).rename(folder / name)
+                print(f"Reused {len(names)} matching source archives.")
+    except (OSError, zipfile.BadZipFile) as error:
+        print(f"Cannot reuse source ZIP, downloading missing sources: {error}")
+
+
 def download_source(folder, name):
     archive = folder / name
-    download(MSYS_SOURCES + name, archive)
+    if not archive.exists():
+        download(MSYS_SOURCES + name, archive)
     try:
         with tarfile.open(archive, 'r:zst') as source:
             contents = source.getnames()
@@ -57,6 +82,8 @@ def main():
     adapter.add_argument("--gsusb", type=Path)
     adapter.add_argument("--factory-sdk", type=Path)
     parser.add_argument("--sources", type=Path, required=True)
+    parser.add_argument("--reuse-sources", type=Path,
+                        help="Previous source ZIP pinned by CBA03_REUSE_SOURCES_SHA256")
     args = parser.parse_args()
     prefix = args.prefix.resolve()
     root = prefix.parent
@@ -162,10 +189,13 @@ def main():
     sources.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
+        inno_source = folder / "inno-setup-6.7.4.zip"
+        reuse_sources(args.reuse_sources, folder, archives | {inno_source.name})
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             list(executor.map(lambda name: download_source(folder, name), sorted(archives)))
-        download(INNO_SOURCE, folder / "inno-setup-6.7.4.zip")
-        with zipfile.ZipFile(folder / "inno-setup-6.7.4.zip") as inno:
+        if not inno_source.exists():
+            download(INNO_SOURCE, inno_source)
+        with zipfile.ZipFile(inno_source) as inno:
             license_name = next(name for name in inno.namelist() if name.lower().endswith("/license.txt"))
             (licenses / "inno-setup.txt").write_bytes(inno.read(license_name))
         if args.gsusb:
