@@ -1,5 +1,6 @@
 #include "can_stream.h"
 #include "adapter_channel.h"
+#include "link_ipc.h"
 #include <iostream>
 #include <thread>
 
@@ -34,15 +35,18 @@ int runCanStream(int nominal, int data) {
                 emitLine({{"event", "error"}, {"text", QString::fromUtf8(e.what())}});
             }
         });
-        std::string line;
-        while (std::getline(std::cin, line)) {
-            auto obj = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        for (;;) {
+            const auto obj = readLinkMessage(std::cin);
+            if (obj.isEmpty())
+                break;
             auto hex = obj["hex"].toString().toLatin1();
+            require(obj["hex"].isString() && hex.size() <= 128 && obj["ext"].isBool() && obj["fd"].isBool(),
+                    "Invalid CAN frame");
             auto bytes = QByteArray::fromHex(hex);
             auto id = obj["id"].toInteger(-1);
             bool ext = obj["ext"].toBool(), fd = obj["fd"].toBool();
-            require(obj["hex"].isString() && bytes.toHex() == hex.toLower() && bytes.size() <= (fd ? 64 : 8) &&
-                        (!fd || data > 0) && id >= 0 && id <= (ext ? 0x1fffffff : 0x7ff),
+            require(bytes.toHex() == hex.toLower() && bytes.size() <= (fd ? 64 : 8) && (!fd || data > 0) && id >= 0 &&
+                        id <= (ext ? 0x1fffffff : 0x7ff),
                     "Invalid CAN frame");
             bus->send({quint32(id), bytes, ext, fd});
             emitLine({{"event", "sent"}});

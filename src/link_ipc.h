@@ -1,7 +1,9 @@
 #pragma once
 #include <QtCore>
+#include <iosfwd>
 
 QByteArray eventLine(const QString &event, QJsonObject payload);
+QJsonObject readLinkMessage(std::istream &input);
 
 class LinkProcess : public QProcess {
   public:
@@ -11,5 +13,6 @@ class LinkProcess : public QProcess {
 
   private:
     QByteArray pending;
+    bool discarding = false;
     void readEvents();
 };

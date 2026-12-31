@@ -11,6 +11,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <windows.h>
 #include <timeapi.h>
 using Clock = std::chrono::steady_clock;
@@ -18,41 +19,51 @@ using namespace std::chrono_literals;
 namespace {
 std::mutex inputMutex;
 std::condition_variable inputReady;
+constexpr size_t maxPendingCommands = 64;
 std::deque<QJsonObject> input;
+QString inputError;
 std::atomic_bool ended = false, interruptWait = false;
 void output(QString event, QJsonObject o = {}) {
     if (event == "sample")
         o["sampleMs"] = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
-    std::cout << eventLine(event, o).constData() << std::flush;
+    const auto line = eventLine(event, std::move(o));
+    std::cout.write(line.constData(), line.size()).flush();
 }
 void readCommands() {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        auto cmd = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
-        const auto op = cmd.value("op");
-        if (op == "quit")
-            break;
-        std::lock_guard guard(inputMutex);
-        if (op == "pulse") {
-            cmd["receipt"] =
-                double(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
-            if (!input.empty() && input.back()["op"] == "pulse")
-                input.pop_back();
-        }
-        if (op == "stop" || op == "estop") {
-            interruptWait = true;
-            // A later node stop must not downgrade a pending bus emergency stop.
-            if (!input.empty() && input.front()["op"] == "estop")
-                input.resize(1);
-            else {
-                input.clear();
-                input.push_front(cmd);
+    QString failure;
+    try {
+        for (;;) {
+            auto cmd = readLinkMessage(std::cin);
+            const auto op = cmd.value("op");
+            if (cmd.isEmpty() || op == "quit")
+                break;
+            require(op.isString(), "通信指令缺少操作名");
+            if (op == "pulse")
+                cmd["receipt"] = double(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+            std::lock_guard guard(inputMutex);
+            if (op == "stop" || op == "estop") {
+                interruptWait = true;
+                // A later node stop must not downgrade a pending bus emergency stop.
+                if (!input.empty() && input.front()["op"] == "estop")
+                    input.resize(1);
+                else {
+                    input.clear();
+                    input.push_front(std::move(cmd));
+                }
+            } else {
+                if ((op == "pulse" || op == "watch" || op == "trace") && !input.empty() && input.back()["op"] == op)
+                    input.pop_back();
+                require(input.size() < maxPendingCommands, "通信指令积压，已断开连接");
+                input.push_back(std::move(cmd));
             }
-        } else
-            input.push_back(cmd);
-        inputReady.notify_one();
+            inputReady.notify_one();
+        }
+    } catch (const std::exception &e) {
+        failure = QString::fromUtf8(e.what());
     }
     std::lock_guard guard(inputMutex);
+    inputError = failure;
     ended = true;
     inputReady.notify_one();
 }
@@ -234,12 +245,17 @@ int main(int argc, char **argv) {
         rc = 1;
     }
     // quit/EOF can overtake a queued stop before the main loop has dispatched it.
-    if (session.ownsMotor || (connected && interruptWait)) {
-        bool emergency;
-        {
-            std::lock_guard guard(inputMutex);
-            emergency = !input.empty() && input.front()["op"] == "estop";
+    bool pendingStop, emergency;
+    {
+        std::lock_guard guard(inputMutex);
+        pendingStop = interruptWait;
+        emergency = pendingStop && !input.empty() && input.front()["op"] == "estop";
+        if (!inputError.isEmpty()) {
+            fatal = inputError;
+            rc = 1;
         }
+    }
+    if (session.ownsMotor || (connected && pendingStop)) {
         try {
             session.stop(emergency);
         } catch (const std::exception &e) {
