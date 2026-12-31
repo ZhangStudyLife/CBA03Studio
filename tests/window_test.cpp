@@ -94,10 +94,18 @@ class WindowTest {
         require(w.writeBtn->isEnabled() && w.readBtn->isEnabled(), "endpoint permissions");
         w.filter->setText("missing");
         require(!w.readBtn->isEnabled() && !w.writeBtn->isEnabled(), "hidden endpoint still actionable");
+        w.handle({{"event", "version"}, {"hw", "4.2.98"}, {"fw", "1.1.6"}});
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        require(!w.flashBtn->isEnabled(), "upgrade offered on different hardware");
+        w.handle({{"event", "version"}, {"hw", "4.2.89"}, {"fw", "1.1.6"}});
+        require(w.flashBtn->isEnabled(), "upgrade unavailable for idle CBA03");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 2.25}});
+        require(!w.flashBtn->isEnabled(), "upgrade offered on faulted motor");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
         require(w.start->isEnabled() && w.usePosition->isEnabled() && w.cards["pos"]->text() == "2.250",
                 "fresh sample");
         until([&] { return w.status->text() == "反馈超时"; }, "missing feedback timeout");
+        require(!w.flashBtn->isEnabled(), "upgrade offered on stale feedback");
         require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—",
                 "stale sample controls");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 1}});

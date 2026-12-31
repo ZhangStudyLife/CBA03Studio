@@ -113,76 +113,6 @@ void descriptorResumeTest(bool changed) {
     require(!changed && requests == 2 && protocol.endpoints.contains("config.can_id"), "descriptor resume failed");
 }
 
-void flashTest(bool corrupt) {
-    SimulatedBus bus;
-    const QByteArray image(385, 'x');
-    QByteArray stored;
-    int offset = 0, left = 0;
-    bool go = false;
-    bus.onSend = [&](const Frame &f) {
-        require(!f.ext && !f.fd, "引导协议必须使用标准帧");
-        auto ack = [&] { bus.replies.push_back({f.id, QByteArray(1, char(0x79)).leftJustified(8, 0), false}); };
-        switch (f.id) {
-        case 0x128:
-            require(f.data.toHex() == "7f", "同步错误");
-            ack();
-            break;
-        case 0x44:
-            if (f.data.size() == 2) {
-                require(f.data == be16(1), "擦除页数错误");
-                ack();
-                ack();
-            } else {
-                require(f.data == be16(4).leftJustified(8, 0), "必须只擦除目标页");
-                ack();
-            }
-            break;
-        case 0x31:
-            if (!left) {
-                offset = int(u32(f.data) - 0x08008000);
-                left = quint8(f.data.at(4)) + 1;
-                require(offset == stored.size(), "写地址错误");
-                ack();
-            } else {
-                auto part = f.data.left(left);
-                stored += part;
-                left -= part.size();
-                if (!left)
-                    ack();
-            }
-            break;
-        case 0x11: {
-            offset = int(u32(f.data) - 0x08008000);
-            int size = quint8(f.data.at(4)) + 1;
-            ack();
-            auto bytes = stored.mid(offset, size);
-            if (corrupt)
-                bytes[0] = '!';
-            for (int i = 0; i < size; i += 8)
-                bus.replies.push_back({f.id, bytes.mid(i, 8), false});
-            ack();
-            break;
-        }
-        case 0x21:
-            require(f.data == be32(0x08008000), "启动地址错误");
-            go = true;
-            ack();
-            ack();
-            break;
-        default:
-            throw std::runtime_error("未知引导命令");
-        }
-    };
-    bool rejected = false;
-    try {
-        upgrade(bus, image, [](QString) {});
-    } catch (const std::exception &) {
-        if (!corrupt)
-            throw;
-        rejected = true;
-    }
-    require(stored == image && go == !corrupt && rejected == corrupt, "升级读回或启动顺序错误");
-}
 int main() {
     try {
         controlTest();
@@ -190,8 +120,6 @@ int main() {
         narrowNodeTest();
         descriptorResumeTest(false);
         descriptorResumeTest(true);
-        flashTest(false);
-        flashTest(true);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

@@ -239,7 +239,8 @@ void Session::connectMotor(QByteArray b) {
     }
     require(b.size() >= 8, "版本回包长度无效");
     proto.firmware = u32(QByteArrayView(b).sliced(4));
-    output("version", {{"hw", version(u32(b))}, {"fw", version(u32(QByteArrayView(b).sliced(4)))}});
+    hardware = version(u32(b));
+    output("version", {{"hw", hardware}, {"fw", version(proto.firmware)}});
     proto.describe();
     proto.gear = proto.read("config.gr").toDouble();
     require(proto.gear > 0, "减速比无效");
@@ -393,8 +394,11 @@ void Session::runCommand(QJsonObject c) {
             proto.gear = proto.read("config.gr").toDouble();
         }
     } else if (op == "upgrade") {
-        auto image = firmwareImage(c["path"].toString());
+        const bool recovery = boot;
+        require(!c.contains("sha256") || c.value("sha256").toString().size() == 64, "固件 SHA-256 格式无效");
+        auto image = firmwareImage(c["path"].toString(), c.value("sha256").toString());
         if (!boot) {
+            require(hardware == Cba03::hardware, "硬件版本与 CBA03 4.2.89 不符，已取消升级");
             sample();
             require(axis == 1 && latest["fault"].toInt() == 0, "升级前请停止电机");
             proto.action("action.enter_bootloader_mode");
@@ -403,7 +407,7 @@ void Session::runCommand(QJsonObject c) {
         boot = true;
         output("bootentered", {});
         bus.speed(500000, 0);
-        upgrade(bus, image, [this](QString s) { output("progress", {{"text", s}}); });
+        upgrade(bus, image, [this](QString s) { output("progress", {{"text", s}}); }, recovery);
         output("flashed", {});
         ended = true;
     } else

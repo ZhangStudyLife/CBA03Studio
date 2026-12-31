@@ -48,6 +48,7 @@ class Window : public QMainWindow {
     qint64 lastSample = -1;
     QJsonObject current;
     QString backupPath;
+    QString hardwareVersion, firmwareVersion;
     QStringList csvEndpoints;
     void updateWatches();
     QFile recording;
@@ -70,5 +71,6 @@ class Window : public QMainWindow {
     QWidget *servicePage();
     QString selected() const;
     QJsonObject values() const;
+    bool canFlash() const;
     void chooseFirmware();
 };

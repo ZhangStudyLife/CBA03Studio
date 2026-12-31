@@ -15,7 +15,7 @@ from .transport import INSTALL
 
 SESSION = {
     "read": ["name"], "write": ["name", "value"], "action": ["name"], "watch": ["names"],
-    "trace": ["enabled"], "backup": [], "restore": ["values"], "upgrade": ["path"],
+    "trace": ["enabled"], "backup": [], "restore": ["values"], "upgrade": ["path", "sha256?"],
     "legacy": ["opcode", "a", "b", "hex"], "start": ["mode", "values"], "update": ["mode", "values"],
     "pulse": [], "stop": [], "estop": [], "quit": [],
 }

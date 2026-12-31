@@ -1,4 +1,5 @@
 #pragma once
+#include "firmware.h"
 #include <QtCore>
 #include <bit>
 #include <functional>
@@ -62,5 +63,5 @@ struct Protocol {
 quint16 descriptorCrc(QByteArrayView b);
 QByteArray encodeValue(QString type, QString value);
 QString decodeValue(QString type, QByteArrayView value);
-void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress);
-QByteArray firmwareImage(const QString &path);
+void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress,
+             bool recovery = false);

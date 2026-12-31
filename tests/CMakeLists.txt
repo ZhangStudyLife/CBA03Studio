@@ -17,6 +17,7 @@ set_tests_properties(apply_test PROPERTIES LABELS unit)
 studio_test(session_test session_test.cpp studio_protocol unit)
 studio_test(channel_test channel_test.cpp studio_protocol unit)
 studio_test(firmware_image_test firmware_image_test.cpp studio_protocol unit)
+studio_test(upgrade_test upgrade_test.cpp studio_protocol integration)
 studio_test(plot_test plot_test.cpp studio_workspace unit -platform offscreen)
 studio_test(ipc_test ipc_test.cpp studio_ipc integration)
 

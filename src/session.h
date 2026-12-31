@@ -25,6 +25,7 @@ class Session {
     const std::atomic_bool &interruptWait;
     Publish output;
     QJsonObject latest;
+    QString hardware;
     QMap<int, Clock::time_point> received;
     Clock::time_point publishedAt{};
     QMap<int, QString> watches;

@@ -58,4 +58,5 @@ print(contract["api_version"], list(contract["commands"]))
 
 - 参数示例为 `{"op":"read","name":"config.gr"}`，读回值在 value 事件中。watch 接受 names 数组，trace 接受 enabled 布尔值。
 - start 与 update 接受 mode 和 values。模式 0 为 MIT（p/v/kp/kd/tau），1 为 CSP（p/rpm/i），2 为 CSV（v/i），3 为力矩（tau），4 为电流（amps）。沿用工作台单位，CSP 位置为度，CSV 速度为 rpm，MIT 位置为 rad。持续控制时须定期发送 pulse，界面通常每 60 ms 一次，超过 300 ms 中止。stop 停当前节点，estop 发送总线急停。
-- upgrade 的 path 是应用 BIN 或 HEX 的绝对路径，遵守设备维护页相同的单设备升级流程。legacy 的 opcode、a、b、hex 对应旧协议面板的单次指令。完整操作名称和字段可从 schema 的 session 段获取。
+- upgrade 的 path 是应用 BIN 或 HEX 的绝对路径。可用 sha256 传入预期的 64 位十六进制摘要，校验对象是实际写入的应用字节（HEX 的地址空隙补 `0xff`）。只连接目标 CBA03 4.2.89，先停止电机并备份配置。引导模式下无法读取应用的硬件版本，需自行核对。flashed 表示读回校验通过且已请求启动，重新连接后再确认实际版本。
+- legacy 的 opcode、a、b、hex 对应旧协议面板的单次指令。完整操作名称和字段可从 schema 的 session 段获取。

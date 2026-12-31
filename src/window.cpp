@@ -1,4 +1,5 @@
 #include "window.h"
+#include "firmware.h"
 #include "telemetry.h"
 #include <algorithm>
 #include <cmath>
@@ -132,7 +133,7 @@ void Window::refresh() {
     bool active = worker.state() != QProcess::NotRunning;
     bool fresh = lastSample >= 0 && timer.elapsed() - lastSample < 700;
     bool idle = ready && !busy && !stream && !recovery && !legacy;
-    record->setEnabled(ready && !recovery);
+    record->setEnabled(ready && !recovery && !flashing);
     usePosition->setEnabled(ready && fresh && current["pos"].isDouble() && modeBox->currentIndex() <= 1);
     legacySend->setEnabled(ready && legacy && !busy);
     group->setEnabled(!stream && protocolBox->currentIndex() == 0 && modeBox->currentIndex() < 4 && node->value() < 8);
@@ -159,7 +160,7 @@ void Window::refresh() {
     actBtn->setEnabled(idle && function);
     backupBtn->setEnabled(idle);
     restoreBtn->setEnabled(idle);
-    flashBtn->setEnabled(ready && !legacy && !busy && !stream && (recovery || current.value("axis").toInt(-1) == 1));
+    flashBtn->setEnabled(canFlash());
     for (auto b : findChildren<QPushButton *>())
         if (b->property("endpoint").isValid())
             b->setEnabled(idle && endpoints.contains(b->property("endpoint").toString()));
@@ -191,6 +192,8 @@ void Window::clearLive() {
     rowOf.clear();
     table->setRowCount(0);
     version->clear();
+    hardwareVersion.clear();
+    firmwareVersion.clear();
     state->clear();
     limitsText->clear();
     unknownMitRange = false;
@@ -259,14 +262,46 @@ void Window::action(QString name) {
     if (confirm("在实际电机上执行 " + name + "？校准、测量与闭环动作可能驱动输出轴。"))
         send({{"op", "action"}, {"name", name}});
 }
+bool Window::canFlash() const {
+    if (!ready || busy || closing || flashing || legacy || stream || recording.isOpen())
+        return false;
+    return recovery || (hardwareVersion == Cba03::hardware && lastSample >= 0 && timer.elapsed() - lastSample < 700 &&
+                        current.value("axis").toInt(-1) == 1 && current.value("fault").toInt(-1) == 0);
+}
 void Window::chooseFirmware() {
     auto path = QFileDialog::getOpenFileName(this, "选择 CBA03 应用固件", {}, "固件 (*.bin *.hex)");
     if (path.isEmpty())
         return;
-    if (!confirm("仅连接一台 CBA03。将擦写应用区、逐字节读回校验并启动新固件。确认使用此镜像？\n" + path))
+    QByteArray image;
+    try {
+        image = firmwareImage(path);
+    } catch (const std::exception &e) {
+        log(QString::fromUtf8(e.what()));
         return;
+    }
+    if (!canFlash()) {
+        log("连接或设备状态已改变，请确认电机空闲、无故障并停止记录");
+        return;
+    }
+    const auto digest = QString::fromLatin1(firmwareSha256(image));
+    const auto target =
+        recovery ? QString("引导模式无法读取硬件版本，请确认目标是 CBA03 4.2.89。")
+                 : QString("节点 %1 · HW %2 · 当前 FW %3").arg(node->value()).arg(hardwareVersion, firmwareVersion);
+    if (!confirm(QString("%1\n%2\n应用镜像 %3 字节，擦除页 %4–%5。\nSHA-256  %6\n\n"
+                         "请备份配置，总线只接这一台电机并保持供电。读回校验通过后会启动新固件。确认写入？")
+                     .arg(target, path)
+                     .arg(image.size())
+                     .arg(Cba03::firstPage)
+                     .arg(Cba03::firstPage + Cba03::pages(image.size()) - 1)
+                     .arg(digest)))
+        return;
+    // Both modal dialogs run nested event loops. A lost connection must not latch the window in flashing mode.
+    if (!canFlash() || worker.state() != QProcess::Running) {
+        log("设备已断开或状态已改变，未开始升级");
+        return;
+    }
     flashing = true;
-    send({{"op", "upgrade"}, {"path", path}});
+    send({{"op", "upgrade"}, {"path", path}, {"sha256", digest}});
 }
 void Window::recordToggle() {
     if (recording.isOpen()) {
@@ -274,6 +309,7 @@ void Window::recordToggle() {
         record->setText("记录 CSV");
         csvEndpoints.clear();
         updateWatches();
+        refresh();
         return;
     }
     if (!ready || recovery) {
@@ -301,6 +337,7 @@ void Window::startRecording(const QString &path) {
         recording.write("," + name.toUtf8());
     recording.write("\n");
     record->setText("结束记录");
+    refresh();
 }
 void Window::showEndpoints(QJsonArray list) {
     table->setRowCount(list.size());
@@ -342,10 +379,12 @@ void Window::handle(QJsonObject o) {
             }
         }
     } else if (e == "version") {
-        unknownMitRange = QVersionNumber::fromString(o["fw"].toString()) > QVersionNumber(1, 0, 6);
+        hardwareVersion = o["hw"].toString();
+        firmwareVersion = o["fw"].toString();
+        unknownMitRange = QVersionNumber::fromString(firmwareVersion) > QVersionNumber(1, 0, 6);
         mitRange->setCurrentIndex(0);
         mitRange->setVisible(unknownMitRange && modeBox->currentIndex() == 0);
-        version->setText(QString("HW %1     FW %2").arg(o["hw"].toString(), o["fw"].toString()));
+        version->setText(QString("HW %1     FW %2").arg(hardwareVersion, firmwareVersion));
     } else if (e == "legacyready") {
         QSettings().setValue("connection/legacyRate", speedBox->currentData());
         ready = true;
@@ -447,7 +486,7 @@ void Window::handle(QJsonObject o) {
         setStatus("引导通道已打开", "online");
         log("请选择 CBA03 应用固件");
     } else if (e == "flashed") {
-        log("应用区已完成读回校验，已请求启动应用");
+        log("应用区读回校验通过，已请求启动。请重新连接并核对固件版本、配置和标定状态。");
     } else if (e == "progress" || e == "warning") {
         log(o["text"].toString());
     } else if (e == "error" || e == "fatal") {
