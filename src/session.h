@@ -27,7 +27,7 @@ class Session {
     const std::atomic_bool &interruptWait;
     Publish output;
     QJsonObject latest;
-    QString hardware;
+    QByteArray deviceInfo;
     struct Reply {
         Clock::time_point receivedAt{};
         bool fresh = false;

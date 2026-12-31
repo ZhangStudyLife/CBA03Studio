@@ -286,8 +286,9 @@ void Session::connectMotor(QByteArray b) {
     }
     require(b.size() >= 8, "版本回包长度无效");
     proto.firmware = u32(QByteArrayView(b).sliced(4));
-    hardware = version(u32(b));
-    output("version", {{"hw", hardware}, {"fw", version(proto.firmware)}});
+    // On FD, the manufacturer appends a 64-bit chip serial to the HW/FW pair.
+    deviceInfo = b.left(proto.fd && b.size() >= 16 ? 16 : 8);
+    output("version", {{"hw", version(u32(deviceInfo))}, {"fw", version(proto.firmware)}});
     proto.describe();
     proto.gear = proto.read("config.gr").toDouble();
     require(std::isfinite(proto.gear) && proto.gear > 0, "减速比无效");
@@ -452,9 +453,13 @@ void Session::runCommand(QJsonObject c) {
         require(!c.contains("sha256") || c.value("sha256").toString().size() == 64, "固件 SHA-256 格式无效");
         auto image = firmwareImage(c["path"].toString(), c.value("sha256").toString());
         if (!boot) {
-            require(hardware == Cba03::hardware, "硬件版本与 CBA03 4.2.89 不符，已取消升级");
+            require(deviceInfo.size() >= 8 && version(u32(deviceInfo)) == Cba03::hardware,
+                    "硬件版本与 CBA03 4.2.89 不符，已取消升级");
             sample();
             require(axis == 1 && latest["fault"].toInt() == 0, "升级前请停止电机");
+            require(proto.query(0x46).data.startsWith(deviceInfo), "设备版本或序列号已变化，请重新连接并核对目标设备");
+            require(!ended && !interruptWait && heartbeatFresh(Clock::now()) && axis == 1 && faultSummary == 0,
+                    "设备状态已改变，未进入 Bootloader");
             proto.action("action.enter_bootloader_mode");
             std::this_thread::sleep_for(800ms);
         }

@@ -68,7 +68,7 @@ class SimulatedAdapter final : public AdapterChannel {
             values[mode] = encodeValue("int32", type == 0x62 ? "2" : "0");
             heartbeat();
         } else if (type == 0x46)
-            reply(type, be32(0x010002) + be32(0x010007));
+            reply(type, be32(0x040259) + be32(0x010007) + (f.fd ? be32(1) + be32(node) : QByteArray()));
         else if (type == 0x24) {
             QByteArray meta(8, 0);
             qToLittleEndian(quint32(descriptor.size()), meta.data() + 2);

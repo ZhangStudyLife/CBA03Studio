@@ -1,4 +1,6 @@
 #include "protocol.h"
+#include "session.h"
+#include "adapter_channel.h"
 #include <iostream>
 
 using namespace Cba03;
@@ -95,12 +97,41 @@ void fails(Bootloader &bus, const QByteArray &bytes) {
     }
     throw std::runtime_error("upgrade did not fail");
 }
+
+void changedDeviceTest(const QByteArray &image, bool fd) {
+    QTemporaryDir dir;
+    QFile file(dir.filePath("device-check.bin"));
+    require(dir.isValid() && file.open(QIODevice::WriteOnly) && file.write(image) == image.size(), "fixture failed");
+    file.close();
+    auto adapter = makeAdapter([] { return false; });
+    std::atomic_bool ended = false, interrupted = false;
+    Session session(*adapter, 1, fd, ended, interrupted, [](QString, QJsonObject) {});
+    // The detector saw an older application (Classic), or another serial with the same firmware (FD).
+    session.connectMotor(be32(0x040259) + (fd ? be32(0x010007) + be32(1) + be32(2) : be32(0x010006)));
+    int queries = 0;
+    adapter->observeTx = [&](const Frame &f) {
+        const auto type = (f.id >> 18) & 255;
+        require(f.ext && type != 0x20 && type != 0x21, "sent a maintenance action before rechecking identity");
+        if (type == 0x46)
+            ++queries;
+    };
+    try {
+        session.runCommand({{"op", "upgrade"}, {"path", file.fileName()}});
+    } catch (const std::runtime_error &error) {
+        require(!session.boot && queries == 1 && QString::fromUtf8(error.what()).contains("序列号已变化"),
+                QString("unexpected preflight failure: ") + QString::fromUtf8(error.what()));
+        return;
+    }
+    throw std::runtime_error("accepted replacement device");
+}
 } // namespace
 
 int main(int argc, char **argv) {
     try {
         const auto fixture = QByteArray::fromHex("002000200980000800bf").leftJustified(pageSize + 13, 'x');
         const auto image = argc == 2 ? firmwareImage(QString::fromLocal8Bit(argv[1])) : fixture;
+        changedDeviceTest(image, false);
+        changedDeviceTest(image, true);
         Bootloader good;
         good.nackSync = good.dropRead = true;
         good.ignoreSync = 2;
