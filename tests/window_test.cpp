@@ -74,6 +74,16 @@ class WindowTest {
         require(!panel->compile->isEnabled(), "development build offered");
         panel->source = {};
         panel->setDevice({}, {});
+        w.fields["v"]->setValue(1.25);
+        w.modeBox->setCurrentIndex(2);
+        require(w.values()["v"].toDouble() == 0, "MIT velocity reused as RPM");
+        w.fields["v"]->setValue(-5);
+        w.modeBox->setCurrentIndex(3);
+        w.modeBox->setCurrentIndex(0);
+        require(w.values()["v"].toDouble() == 1.25, "CSV RPM reused as rad/s");
+        w.modeBox->setCurrentIndex(2);
+        require(w.values()["v"].toDouble() == -5, "CSV target lost on mode change");
+        w.modeBox->setCurrentIndex(0);
         for (auto size : {QSize(1024, 650), QSize(1280, 800)}) {
             w.resize(size);
             w.show();
@@ -181,7 +191,12 @@ class WindowTest {
         require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—" &&
                     !w.current.contains("pos"),
                 "stale sample controls");
+        w.modeBox->setCurrentIndex(1);
+        require(!w.start->isEnabled() && w.fields["p"]->value() == 0, "stale MIT position reused as degrees");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 1}});
+        require(qAbs(w.fields["p"]->value() - 57.2958) < 0.00001, "first fresh CSP position not converted to degrees");
+        w.modeBox->setCurrentIndex(0);
+        require(w.fields["p"]->value() == 1, "MIT position not restored in radians");
         require(!w.start->isEnabled() && w.status->text() == "在线", "fault incorrectly permits control");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0x180}, {"pos", 1}});
         require(!w.start->isEnabled() && w.state->text().contains("0x180 堵转 / 绕组热过载"),

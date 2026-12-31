@@ -359,18 +359,27 @@ QWidget *Window::monitorPage() {
         grid->addWidget(lab, k, 0);
         grid->addWidget(box, k, 1);
     }
-    auto showMode = [this] {
-        int m = modeBox->currentIndex();
+    auto showMode = [this, previousMode = 0, mitVelocity = 0.0, csvVelocity = 0.0]() mutable {
+        // Both commands use "v", but MIT takes rad/s and CSV takes rpm.
+        auto velocity = fields["v"];
+        if (previousMode == 0)
+            mitVelocity = velocity->value();
+        if (previousMode == 2)
+            csvVelocity = velocity->value();
+        const int m = modeBox->currentIndex();
+        previousMode = m;
         QStringList keys;
         switch (m) {
         case 0:
             keys = {"p", "v", "kp", "kd", "tau"};
+            velocity->setValue(mitVelocity);
             break;
         case 1:
             keys = {"p", "rpm", "i"};
             break;
         case 2:
             keys = {"v", "i"};
+            velocity->setValue(csvVelocity);
             break;
         case 3:
             keys = {"tau"};
@@ -384,7 +393,12 @@ QWidget *Window::monitorPage() {
         }
         labels["p"]->setText(m == 1 ? "输出位置 (°)" : "输出位置 (rad)");
         labels["v"]->setText(m == 2 ? "输出速度 (rpm)" : "输出速度 (rad/s)");
-        copyPosition();
+        if (m <= 1) {
+            positionInitialized = false;
+            copyPosition();
+            if (!positionInitialized)
+                fields["p"]->setValue(0);
+        }
     };
     mitRange = new QComboBox;
     mitRange->addItem("选择此固件构建的 MIT 位置量程", 0);
@@ -394,8 +408,8 @@ QWidget *Window::monitorPage() {
     form->addWidget(mitRange);
     connect(modeBox, &QComboBox::currentIndexChanged, this,
             [this] { mitRange->setVisible(modeBox->currentIndex() == 0 && unknownMitRange); });
-    connect(modeBox, &QComboBox::currentIndexChanged, this, showMode);
     showMode();
+    connect(modeBox, &QComboBox::currentIndexChanged, this, showMode);
     usePosition = button("使用当前位置", form, [this] { copyPosition(); });
     form->addSpacing(10);
     start = button("使能并开始控制", form, [this] { motion(false); });

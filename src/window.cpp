@@ -318,8 +318,10 @@ void Window::send(QJsonObject c, bool markBusy) {
 }
 void Window::copyPosition() {
     const auto pos = current.value("pos");
-    if (pos.isDouble() && timer.elapsed() - lastSample < feedbackTimeoutMs)
+    if (pos.isDouble() && timer.elapsed() - lastSample < feedbackTimeoutMs) {
         fields["p"]->setValue(pos.toDouble() * (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
+        positionInitialized = true;
+    }
 }
 void Window::motion(bool update) {
     if (!update && !confirm("使能节点 " + QString::number(node->value()) +
@@ -558,10 +560,8 @@ void Window::handle(const QJsonObject &o) {
             setStatus("在线", "online");
             state->setText(axisName(o["axis"].toInt(-1)) + "   ·   " + faultText(o["fault"].toInt(-1)));
         }
-        if (!positionInitialized && hasPosition) {
+        if (!positionInitialized && hasPosition)
             copyPosition();
-            positionInitialized = true;
-        }
         for (auto i = cards.cbegin(); i != cards.cend(); ++i) {
             const auto value = o[i.key()];
             const int precision = i.key() == "pos" || i.key() == "iq" ? 3 : 2;
