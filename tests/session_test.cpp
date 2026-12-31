@@ -76,6 +76,7 @@ void preflightTest() {
     };
     int flags = -1, subtype = 5, enables = 0, zeros = 0;
     bool queuedClosedLoop = false;
+    QByteArray feedback(8, 0);
     bus.observeTx = [&](const Frame &frame) {
         const auto type = (frame.id >> 18) & 255;
         auto reply = [&](QByteArray bytes) {
@@ -92,16 +93,18 @@ void preflightTest() {
         } else if (type >= 0x41 && type <= 0x47) {
             if (type == 0x41 && flags >= 0)
                 heartbeat(1, flags);
-            reply(QByteArray(8, 0));
+            reply(type == 0x41 ? feedback : QByteArray(8, 0));
         } else if (type == 0x62)
             ++enables;
         else if (type == 0x04 && frame.data == floating(0) && ++zeros == 2)
             heartbeat(8, 0);
     };
-    auto start = [&] { s.runCommand({{"op", "start"}, {"mode", 4}, {"values", QJsonObject{{"amps", 1}}}}); };
-    auto reject = [&] {
+    QJsonObject target{{"p", 0.5}, {"mitRange", 1}, {"v", 0}, {"kp", 0},  {"kd", 0},
+                       {"tau", 0}, {"amps", 1},     {"i", 1}, {"rpm", 10}};
+    auto start = [&](int mode) { s.runCommand({{"op", "start"}, {"mode", mode}, {"values", target}}); };
+    auto reject = [&](int mode) {
         try {
-            start();
+            start(mode);
         } catch (const std::runtime_error &) {
             require(enables == 0 && !s.ownsMotor, "failed preflight enabled the motor");
             return;
@@ -111,15 +114,22 @@ void preflightTest() {
     s.axis = 1;
     s.faultSummary = 0;
     s.heartbeat = Session::Clock::now() - std::chrono::seconds(2);
-    reject(); // Last known state is idle but no fresh heartbeat.
+    reject(4); // Last known state is idle but no fresh heartbeat.
     flags = 1;
-    reject(); // Fault reported by heartbeat despite a clean query.
+    reject(4); // Fault reported by heartbeat despite a clean query.
     flags = 0;
     subtype = 0;
-    reject(); // A motor-only response does not confirm the axis fault mask.
+    reject(4); // A motor-only response does not confirm the axis fault mask.
     subtype = 5;
+    feedback = QByteArray::fromHex("7fc0000000000000"); // NaN position.
+    reject(0);
+    reject(1);
+    feedback = QByteArray::fromHex("000000007f800000"); // Infinite velocity.
+    reject(0);
+    reject(2);
+    feedback = QByteArray(8, 0);
     queuedClosedLoop = true;
-    start();
+    start(4);
     require(s.driving && enables == 1 && zeros == 2 && bus.sent.back().data == floating(1),
             "target issued before the post-enable heartbeat");
     require(s.driveHealthy(s.lastDrive) && !s.driveHealthy(s.lastDrive + std::chrono::milliseconds(301)),
@@ -132,8 +142,7 @@ void preflightTest() {
     s.proto.firmware = 0x010007;
     zeros = 0;
     queuedClosedLoop = false;
-    QJsonObject target{{"p", 0.5}, {"mitRange", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}};
-    s.runCommand({{"op", "start"}, {"mode", 0}, {"values", target}});
+    start(0);
     target["p"] = 0.25;
     s.runCommand({{"op", "update"}, {"mode", 0}, {"values", target}});
     target["mitRange"] = 12.5;
@@ -143,6 +152,19 @@ void preflightTest() {
     } catch (const std::runtime_error &e) {
         require(QString::fromUtf8(e.what()).contains("量程"), "unexpected live scale error");
     }
+    heartbeat(8, 0);
+    bus.pump();
+    require(s.driveHealthy(Session::Clock::now()), "a delayed 0x41 invalidated previous finite feedback");
+    bus.enqueue({(0x41u << 18) | (254u << 10) | (1u << 2), QByteArray::fromHex("ff80000000000000")});
+    bus.pump();
+    require(!s.driveHealthy(Session::Clock::now()), "infinite position did not stop MIT control");
+    s.stop();
+
+    zeros = 0;
+    start(2);
+    bus.enqueue({(0x41u << 18) | (254u << 10) | (1u << 2), QByteArray::fromHex("000000007fc00000")});
+    bus.pump();
+    require(!s.driveHealthy(Session::Clock::now()), "NaN velocity did not stop velocity control");
     s.stop();
 }
 

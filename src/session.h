@@ -52,6 +52,7 @@ class Session {
     void traceFrame(const Frame &frame, const char *direction);
     bool isHeartbeat(const Frame &frame) const;
     bool heartbeatFresh(Clock::time_point now) const;
+    bool controlFeedbackValid(int selected) const;
     void observeQuery(const Frame &frame);
     QByteArray legacyRequest(int op, QByteArray bytes, bool reply);
     void legacyCommand(const QJsonObject &command);

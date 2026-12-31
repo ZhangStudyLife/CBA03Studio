@@ -255,9 +255,18 @@ bool Session::heartbeatFresh(Clock::time_point now) const {
     return heartbeat != Clock::time_point{} && now - heartbeat <= 500ms;
 }
 
+bool Session::controlFeedbackValid(int selected) const {
+    // A delayed poll keeps its last value until the normal telemetry timeout. A non-finite reply is invalid now.
+    if ((selected == 0 || selected == 1) && !std::isfinite(latest.value("pos").toDouble(qQNaN())))
+        return false;
+    if ((selected == 0 || selected == 2) && !std::isfinite(latest.value("vel").toDouble(qQNaN())))
+        return false;
+    return true;
+}
+
 bool Session::driveHealthy(Clock::time_point now) const {
     return now - lastDrive <= 300ms && heartbeatFresh(now) && axis == 8 && faultSummary == 0 &&
-           latest.value("fault").toInt(-1) == 0;
+           latest.value("fault").toInt(-1) == 0 && controlFeedbackValid(mode);
 }
 
 void Session::traceFrame(const Frame &f, const char *direction) {
@@ -346,6 +355,7 @@ void Session::start(int selected, const QJsonObject &values) {
     require(proto.limits["can_timeout"] >= 30, "连续控制需要已启用的设备超时保护（至少 30 ms）");
     sample();
     require(axis == 1 && latest["fault"].toInt() == 0, "请确认关节空闲且无故障");
+    require(controlFeedbackValid(selected), "控制模式所需的位置或速度反馈无效，未使能电机");
     group = values["group"].toBool();
     require(!group || (proto.node < 8 && selected < 4), "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
     mode = selected;
