@@ -112,7 +112,7 @@ Window::Window(bool selfTest) {
     connect(&worker, &QProcess::errorOccurred, this, [this](auto e) {
         if (e == QProcess::FailedToStart) {
             log(worker.errorString());
-            ready = busy = stream = flashing = recovery = false;
+            ready = busy = stream = flashing = recovery = closing = false;
             setStatus("未连接");
             clearLive();
             refresh();
@@ -121,7 +121,7 @@ Window::Window(bool selfTest) {
     connect(&worker, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
         if (!closing && code && !fatalReported)
             log("连接已结束，请检查模块占用、接线及所选速率。");
-        ready = busy = stream = recovery = flashing = false;
+        ready = busy = stream = recovery = flashing = closing = false;
         setStatus("未连接");
         clearLive();
         refresh();
@@ -197,14 +197,14 @@ void Window::refresh() {
     scan->setEnabled(!active && protocolBox->currentIndex() == 0);
     const auto connectLabel = protocolBox->currentIndex() == 1 ? "连接旧协议电机" : "连接电机";
     link->setText(active ? "断开连接" : connectLabel);
-    link->setEnabled(!flashing);
+    link->setEnabled(!flashing && !closing);
     node->setDisabled(active);
     speedBox->setDisabled(active);
     start->setEnabled(idle && validFeedback && current.value("axis").toInt(-1) == 1 &&
                       current.value("fault").toInt(-1) == 0);
     apply->setEnabled(ready && stream && !busy && validFeedback);
     modeBox->setDisabled(stream || busy);
-    stop->setEnabled(active && !recovery && !flashing);
+    stop->setEnabled(active && !recovery && !flashing && !closing);
     estop->setEnabled(stop->isEnabled() && !legacy);
     const int row = endpointModel->rowFor(selected());
     const auto type = endpointModel->index(row, EndpointModel::Type).data().toString();
@@ -299,16 +299,17 @@ void Window::connectDevice(bool boot, bool scanOnly) {
                  : "正在读取实机版本及端点表…");
 }
 void Window::disconnectDevice() {
-    if (worker.state() == QProcess::NotRunning)
+    if (closing || worker.state() == QProcess::NotRunning)
         return;
-    closing = true;
-    stream = false;
-    pulse.stop();
+    closing = busy = true;
+    ready = stream = false;
     send({{"op", "quit"}}, false);
+    setStatus("正在断开…", "warning");
+    refresh();
     worker.closeWriteChannel();
 }
 void Window::send(QJsonObject c, bool markBusy) {
-    if (worker.state() != QProcess::Running)
+    if (worker.state() != QProcess::Running || (closing && c.value("op") != "quit"))
         return;
     worker.sendCommand(c);
     if (markBusy) {
@@ -507,6 +508,13 @@ void Window::showEndpoints(const QJsonArray &list) {
 }
 void Window::handle(const QJsonObject &o) {
     auto e = o["event"].toString();
+    // Drain captured data and diagnostics, but never reopen control on a late ready/start.
+    if (closing) {
+        if (e == "sample" && recording.isOpen())
+            recordSample(o);
+        if (e != "frame" && e != "backup" && e != "value" && e != "warning" && e != "error" && e != "fatal")
+            return;
+    }
     if (e == "rateAttempt" || e == "rateDetected") {
         const int index = speedBox->findData(o["rate"].toInt());
         if (index >= 0) {

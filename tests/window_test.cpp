@@ -289,10 +289,26 @@ class WindowTest {
               "missing CAN trace");
         auto disconnect = [&] {
             w.disconnectDevice();
+            require(!w.ready && !w.start->isEnabled() && !w.record->isEnabled() && !w.stop->isEnabled() &&
+                        !w.estop->isEnabled() && !w.legacySend->isEnabled() && !w.flashBtn->isEnabled(),
+                    "commands remain available after the worker input is closed");
+            if (w.worker.state() != QProcess::NotRunning) {
+                if (w.recording.isOpen()) {
+                    const auto bytes = w.recording.pos();
+                    w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 3}});
+                    require(w.recording.pos() > bytes && !w.ready, "late sample was lost or reopened controls");
+                }
+                w.handle({{"event", "done"}, {"op", "start"}});
+                require(!w.link->isEnabled() && !w.stream && !w.pulse.isActive(),
+                        "late acknowledgement restarted control while disconnecting");
+            }
             until([&] { return w.worker.state() == QProcess::NotRunning && !w.ready; }, "link did not disconnect");
-            require(w.status->text() == "未连接" && !w.start->isEnabled() && w.table->model()->rowCount() == 0,
+            require(w.status->text() == "未连接" && !w.start->isEnabled() && !w.recording.isOpen() &&
+                        w.table->model()->rowCount() == 0,
                     "disconnect retained active state");
         };
+        w.startRecording(files.filePath("shutdown.csv"));
+        require(w.recording.isOpen(), "cannot start recording before disconnect");
         disconnect();
         w.protocolBox->setCurrentIndex(1);
         w.connectDevice();
