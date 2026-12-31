@@ -20,7 +20,7 @@ class Window : public QMainWindow {
     QLabel *updateStatus;
     QWidget *settingsPage();
     LinkProcess worker;
-    QTimer pulse, uiClock;
+    QTimer pulse, uiClock, traceTimer;
     QElapsedTimer timer;
     bool fatalReported = false, unknownMitRange = false, legacy = false;
     QComboBox *protocolBox, *legacyOp;
@@ -41,6 +41,7 @@ class Window : public QMainWindow {
     QTableWidget *table;
     QLineEdit *filter, *edit;
     QPlainTextEdit *raw, *events;
+    QStringList pendingTrace;
     QCheckBox *trace;
     QPushButton *readBtn, *writeBtn, *actBtn, *backupBtn, *restoreBtn, *flashBtn;
     QMap<QString, QJsonObject> endpoints;
@@ -61,6 +62,7 @@ class Window : public QMainWindow {
     void handle(const QJsonObject &);
     void send(QJsonObject cmd, bool markBusy = true);
     void log(QString);
+    void flushTrace();
     void refresh();
     void clearLive();
     void copyPosition();

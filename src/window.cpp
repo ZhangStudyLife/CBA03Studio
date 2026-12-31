@@ -37,6 +37,8 @@ QString axisName(int a) {
 Window::Window(bool selfTest) {
     buildWorkspace();
     timer.start();
+    traceTimer.setSingleShot(true);
+    connect(&traceTimer, &QTimer::timeout, this, &Window::flushTrace);
     pulse.setInterval(60);
     connect(&pulse, &QTimer::timeout, this, [this] {
         if (stream)
@@ -133,6 +135,13 @@ void Window::log(QString s) {
     notice->setVisible(!s.isEmpty());
     events->appendPlainText(QTime::currentTime().toString("HH:mm:ss") + "  " + s);
 }
+void Window::flushTrace() {
+    if (pendingTrace.isEmpty())
+        return;
+    traceTimer.stop();
+    raw->appendPlainText(pendingTrace.join('\n'));
+    pendingTrace.clear();
+}
 void Window::refresh() {
     if (stream && !pulse.isActive())
         pulse.start();
@@ -189,6 +198,7 @@ void Window::updateWatches() {
     send({{"op", "watch"}, {"names", QJsonArray::fromStringList(names)}}, false);
 }
 void Window::clearLive() {
+    flushTrace();
     csvEndpoints.clear();
     for (auto box : signalBox) {
         QSignalBlocker quiet(box);
@@ -482,8 +492,13 @@ void Window::handle(const QJsonObject &o) {
             table->item(rowOf[key], 5)->setText(o["value"].toString());
         log(key + " = " + o["value"].toString());
     } else if (e == "frame") {
-        raw->appendPlainText(QTime::currentTime().toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() + "   " +
-                             o["id"].toString().toUpper() + "   " + o["data"].toString());
+        // Timestamp on receipt, then lay out one bounded batch per display update.
+        if (pendingTrace.isEmpty())
+            traceTimer.start(33);
+        if (pendingTrace.size() == raw->maximumBlockCount())
+            pendingTrace.removeFirst();
+        pendingTrace.append(QTime::currentTime().toString("HH:mm:ss.zzz") + "   " + o["dir"].toString() + "   " +
+                            o["id"].toString().toUpper() + "   " + o["data"].toString());
         return;
     } else if (e == "backup") {
         QSaveFile file(backupPath);

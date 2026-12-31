@@ -137,6 +137,14 @@ class WindowTest {
                 "stall and winding overload fault flags");
         w.handle({{"event", "sample"}, {"axis", 1}, {"pos", 1}});
         require(!w.start->isEnabled() && !w.state->text().contains("无故障"), "missing fault reported as healthy");
+        for (int i = 0; i < 525; ++i)
+            w.handle({{"event", "frame"}, {"dir", "RX"}, {"id", "1a"}, {"data", QString::number(i)}});
+        require(w.raw->document()->isEmpty() && w.pendingTrace.size() == w.raw->maximumBlockCount(),
+                "trace burst was not batched and bounded");
+        until([&] { return w.pendingTrace.isEmpty(); }, "trace batch not displayed");
+        require(w.raw->blockCount() == 400 && w.raw->document()->firstBlock().text().endsWith("RX   1A   125") &&
+                    w.raw->document()->lastBlock().text().endsWith("RX   1A   524"),
+                "trace burst lost ordering or newest frames");
         w.handle({{"event", "version"}, {"fw", "1.0.7"}});
         w.clearLive();
         require(w.table->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden(),
