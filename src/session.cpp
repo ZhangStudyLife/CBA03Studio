@@ -249,17 +249,25 @@ bool Session::driveHealthy(Clock::time_point now) const {
            latest.value("fault").toInt(-1) == 0;
 }
 
+void Session::traceFrame(const Frame &f, const char *direction) {
+    if (!trace)
+        return;
+    auto time = QDateTime::currentMSecsSinceEpoch();
+    if (f.receivedAt != Clock::time_point{})
+        time -= std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - f.receivedAt).count();
+    output("frame", {{"dir", direction},
+                     {"id", QString::number(f.id, 16)},
+                     {"timeMs", time},
+                     {"data", QString::fromLatin1(f.data.toHex(' '))}});
+}
+
 Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFlag, const std::atomic_bool &cancelFlag,
                  Publish publish)
     : proto{.bus = b, .node = node, .fd = fd, .endpoints = {}, .limits = {}}, bus(b), ended(exitFlag),
       interruptWait(cancelFlag), output(std::move(publish)) {
-    bus.observeTx = [this](const Frame &f) {
-        if (trace)
-            output("frame", {{"dir", "TX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
-    };
+    bus.observeTx = [this](const Frame &f) { traceFrame(f, "TX"); };
     bus.observe = [this](const Frame &f) {
-        if (trace)
-            output("frame", {{"dir", "RX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
+        traceFrame(f, "RX");
         observeQuery(f);
         if (!isHeartbeat(f))
             return;

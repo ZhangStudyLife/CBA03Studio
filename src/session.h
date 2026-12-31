@@ -45,6 +45,7 @@ class Session {
     bool trace = false, group = false;
     void setWatches(QJsonArray names);
     void publishSample(Clock::time_point now);
+    void traceFrame(const Frame &frame, const char *direction);
     bool isHeartbeat(const Frame &frame) const;
     bool heartbeatFresh(Clock::time_point now) const;
     void observeQuery(const Frame &frame);

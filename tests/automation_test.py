@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -174,19 +175,21 @@ class AutomationTest(unittest.TestCase):
         with cba03studio.connect(node_id=2, fd=True) as dev:
             self.assertEqual(dev.config.gr, 9)
 
+    def enable_trace(self, link):
+        link.stdin.write(b'{"op":"trace","enabled":true}\n')
+        link.stdin.flush()
+        for _ in range(100):
+            line = link.stdout.readline()
+            if line.startswith(b"CBA ") and json.loads(line[4:]).get("op") == "trace":
+                return
+        self.fail("Simulator did not enable trace")
+
     def test_stop_on_disconnect(self):
         for commands, expected in ((("stop", "quit"), 0x63), (("estop", "stop", "quit"), 0xc0), (("estop",), 0xc0)):
             with self.subTest(commands=commands), subprocess.Popen(
                     [str(SIMULATOR), "1", "1000000", "0", "app"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as link:
-                link.stdin.write(b'{"op":"trace","enabled":true}\n')
-                link.stdin.flush()
-                for _ in range(100):
-                    line = link.stdout.readline()
-                    if line.startswith(b"CBA ") and json.loads(line[4:]).get("op") == "trace":
-                        break
-                else:
-                    self.fail("Simulator did not enable trace")
+                self.enable_trace(link)
                 # The GUI closes the pipe immediately after writing quit.
                 payload = "".join(json.dumps({"op": op}) + "\n" for op in commands)
                 out, _ = link.communicate(payload.encode(), timeout=5)
@@ -194,6 +197,23 @@ class AutomationTest(unittest.TestCase):
                 events = [json.loads(line[4:]) for line in out.splitlines() if line.startswith(b"CBA ")]
                 sent = [(int(e["id"], 16) >> 18) & 255 for e in events if e.get("dir") == "TX"]
                 self.assertIn(expected, sent)
+
+    def test_estop_with_stalled_output(self):
+        with subprocess.Popen([str(SIMULATOR), "1", "1000000", "0", "app"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as link:
+            self.enable_trace(link)
+            time.sleep(.2)  # Leave the stdout pipe full while the worker receives estop.
+            link.stdin.write(b'{"op":"estop"}\n')
+            link.stdin.flush()
+            time.sleep(.5)
+            resumed_ms = time.time_ns() // 1_000_000
+            out, _ = link.communicate(b'{"op":"quit"}\n', timeout=5)
+            events = [json.loads(line[4:]) for line in out.splitlines() if line.startswith(b"CBA ")]
+            stops = [e for e in events if e.get("dir") == "TX" and ((int(e["id"], 16) >> 18) & 255) == 0xc0]
+            self.assertEqual(len(stops), 1)
+            self.assertLess(stops[0]["timeMs"], resumed_ms - 100)
+            self.assertTrue(any(e["event"] == "done" and e.get("op") == "estop" for e in events))
+            self.assertEqual(link.returncode, 0)
 
     def test_bench(self):
         self.assertFalse(cba03studio.bench()["enabled"])

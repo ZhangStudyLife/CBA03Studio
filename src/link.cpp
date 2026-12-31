@@ -1,6 +1,6 @@
 #include "adapter_channel.h"
 #include "can_stream.h"
-#include "link_ipc.h"
+#include "link_output.h"
 #include "session.h"
 #include "can_rates.h"
 #include <algorithm>
@@ -21,13 +21,15 @@ constexpr auto timerTick = 1ms;
 std::mutex inputMutex;
 constexpr size_t maxPendingCommands = 64;
 std::deque<QJsonObject> input;
-QString inputError;
+QString ioError;
 std::atomic_bool ended = false, interruptWait = false;
-void output(QString event, QJsonObject o = {}) {
-    if (event == "sample")
-        o["sampleMs"] = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
-    const auto line = eventLine(event, std::move(o));
-    std::cout.write(line.constData(), line.size()).flush();
+void finishSession(HANDLE inputReady, QString error) {
+    std::lock_guard guard(inputMutex);
+    if (ended)
+        return;
+    ioError = std::move(error);
+    ended = true;
+    SetEvent(inputReady);
 }
 void readCommands(HANDLE inputReady) {
     QString failure;
@@ -64,12 +66,7 @@ void readCommands(HANDLE inputReady) {
     } catch (const std::exception &e) {
         failure = QString::fromUtf8(e.what());
     }
-    std::lock_guard guard(inputMutex);
-    if (ended)
-        return;
-    inputError = failure;
-    ended = true;
-    SetEvent(inputReady);
+    finishSession(inputReady, std::move(failure));
 }
 
 void waitForCommand(HANDLE inputReady, HANDLE timer, Clock::time_point wake) {
@@ -118,11 +115,13 @@ int main(int argc, char **argv) {
     }
     bool recovery = args[4] == "boot";
     auto bus = makeAdapter([] { return ended || interruptWait; });
-    Session session(*bus, node, data > 0, ended, interruptWait, output);
+    const HANDLE inputReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    LinkOutput output([inputReady](QString error) { finishSession(inputReady, std::move(error)); });
+    Session session(*bus, node, data > 0, ended, interruptWait, std::ref(output));
+    std::thread writer([&output] { output.writeTo(std::cout); });
     int rc = 0;
     QString fatal;
     bool connected = false;
-    const HANDLE inputReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     try {
         require(inputReady, "创建通信事件失败");
         std::thread(readCommands, inputReady).detach();
@@ -258,6 +257,7 @@ int main(int argc, char **argv) {
                         session.legacyPoll();
                     else
                         session.poll();
+                    output.flushTrace();
                     failures = 0;
                 } catch (const std::exception &e) {
                     if (interruptWait || ended)
@@ -289,8 +289,8 @@ int main(int argc, char **argv) {
             CloseHandle(inputReady);
         pendingStop = interruptWait;
         emergency = pendingStop && !input.empty() && input.front()["op"] == "estop";
-        if (!inputError.isEmpty()) {
-            fatal = inputError;
+        if (!ioError.isEmpty()) {
+            fatal = ioError;
             rc = 1;
         }
     }
@@ -304,11 +304,13 @@ int main(int argc, char **argv) {
     }
     if (rc)
         output("fatal", {{"text", fatal}});
-    // Bound the vendor SDK teardown, which can block after unplugging the USB device.
+    output.close();
+    // Bound both blocked stdout and the vendor SDK teardown after USB removal.
     std::thread([rc] {
         std::this_thread::sleep_for(1800ms);
         std::_Exit(rc);
     }).detach();
     bus->shutdown();
+    writer.join();
     std::_Exit(rc);
 }
