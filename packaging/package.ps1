@@ -37,8 +37,21 @@ $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
 $isccPath = (Get-Command $Iscc -CommandType Application).Source
 $compilerOptions = @('/Q')
 if ($GsUsb) { $compilerOptions += '/DGsUsb' }
-& $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss')
-if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+# A dependency may return in a newer build. Never retire a file supplied by this installer.
+$inventory = Join-Path $outputPath "retired-$([guid]::NewGuid()).tmp"
+try {
+    $retired = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legacy-1.1.sha256')) {
+        if ($line -cnotmatch '^[a-f0-9]{64}  [A-Za-z0-9_][A-Za-z0-9_.\\-]*$' -or $line.Contains('..')) {
+            throw "Invalid legacy inventory entry: $line"
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $distPath $line.Substring(66)))) { $line }
+    }
+    [IO.File]::WriteAllLines($inventory, [string[]]@($retired))
+    & $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" "/DLegacyList=$inventory" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss')
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+} finally {
+    if (Test-Path -LiteralPath $inventory) { Remove-Item -LiteralPath $inventory }
+}
 $stem = "$releaseName-v$version-windows-x64"
 Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName
 if ($GsUsb) {

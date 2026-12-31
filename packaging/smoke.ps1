@@ -70,6 +70,10 @@ function Test-Payload($Path) {
         $contract.studio_version -cne $version -or $contract.rmc_version -cne $expectedRmc) {
         throw 'Installed Studio did not provide the automation contract.'
     }
+    $metadata = @(Get-ChildItem -LiteralPath "$Path/runtime/Lib/site-packages" -Directory -Filter 'robotmc-*.dist-info')
+    if ($metadata.Count -ne 1 -or $metadata[0].Name -cne "robotmc-$($contract.rmc_version).dist-info") {
+        throw 'Installed robotmc metadata does not match the loaded SDK.'
+    }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Link.exe') $null 2
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Apply.exe') $null 2
 }
@@ -95,7 +99,23 @@ try {
 
     if ($OtherSetup) { Test-CrossChannel $OtherSetup $install $flags }
     Remove-Item -LiteralPath (Join-Path $install 'CBA03Apply.exe')
+    # Model the 1.1.x runtime. Only the unmodified, previously empty file may be removed.
+    Set-Content -LiteralPath (Join-Path $install 'runtime/studio-runtime.txt') -Value '07a5c222e4667398' -Encoding ascii -NoNewline
+    $legacyTests = (New-Item -ItemType Directory -Path (Join-Path $install 'runtime/Lib/site-packages/numpy/tests') -Force).FullName
+    [IO.File]::WriteAllText("$legacyTests/__init__.py", '')
+    [IO.File]::WriteAllText("$legacyTests/test_configtool.py", 'modified')
+    [IO.File]::WriteAllText("$legacyTests/local.py", 'user')
+    $legacyMetadata = Join-Path $install 'runtime/Lib/site-packages/robotmc-0.2.2.dist-info'
+    if (!(Test-Path -LiteralPath $legacyMetadata)) {
+        New-Item -ItemType Directory -Path "$legacyMetadata/licenses" -Force | Out-Null
+        [IO.File]::WriteAllText("$legacyMetadata/REQUESTED", '')
+    }
     Invoke-CheckedProcess $setup "$flags /DIR=""$install"""
+    if ((Test-Path -LiteralPath "$legacyTests/__init__.py") -or
+        [IO.File]::ReadAllText("$legacyTests/test_configtool.py") -cne 'modified' -or
+        [IO.File]::ReadAllText("$legacyTests/local.py") -cne 'user') {
+        throw 'Unexpected legacy runtime cleanup.'
+    }
     Test-Payload $install
 
     $portableFlags = "$flags /PORTABLE=1"
