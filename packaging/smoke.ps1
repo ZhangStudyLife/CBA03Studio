@@ -51,10 +51,9 @@ function Test-Payload($Path) {
     foreach ($file in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
         Check-Metadata (Join-Path $Path $file)
     }
-    $required = @('studio-channel.txt','platforms/qwindows.dll','libusb-1.0.dll','qt.conf')
-    if (!$Factory) {
-        $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/gsusb-canfd.txt','licenses/inno-setup.txt')
-    }
+    $required = @('studio-channel.txt','platforms/qwindows.dll','imageformats/qico.dll','tls/qschannelbackend.dll','libusb-1.0.dll','qt.conf')
+    $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/inno-setup.txt')
+    if ($Factory) { $required += 'licenses/libusb.txt' } else { $required += 'licenses/gsusb-canfd.txt' }
     foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $Path $file) -PathType Leaf)) { throw "$Path is missing $file." }
     }

@@ -1,3 +1,7 @@
+#if VER != EncodeVer(6,7,4)
+  #error Both channels require Inno Setup 6.7.4 to match the bundled license and source.
+#endif
+
 #ifdef GsUsb
 #define ReleaseName "CBA03Studio-gsusb"
 #define InstallId "{{A5633A2C-0466-4928-8B29-0AD7892CD983}"
@@ -22,7 +26,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 DefaultGroupName={#DisplayName}
 DisableProgramGroupPage=yes
 WizardStyle=modern
-Compression=lzma2/fast
+Compression=lzma2/max
 SolidCompression=yes
 OutputDir={#OutputPath}
 OutputBaseFilename={#ReleaseName}-v{#StudioVersion}-windows-x64

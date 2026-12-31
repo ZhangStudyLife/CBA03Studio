@@ -7,8 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $version = (Get-Content -Raw (Join-Path $PSScriptRoot '../VERSION')).Trim()
 $distPath = (Resolve-Path -LiteralPath $Dist).Path
-$required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','Qt6Widgets.dll','platforms/qwindows.dll','libusb-1.0.dll')
-$required += @('runtime/python312.dll','runtime/python.exe','automation/cba03studio/__main__.py')
+$required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','libusb-1.0.dll','qt.conf')
+$required += @('Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qico.dll','tls/qschannelbackend.dll')
+$required += @('runtime/python312.dll','runtime/python.exe','runtime/python312._pth','automation/cba03studio/__main__.py')
 $releaseName = 'CBA03Studio'
 if ($GsUsb) {
     $releaseName = 'CBA03Studio-gsusb'
@@ -34,13 +35,10 @@ foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
 
 $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
 $isccPath = (Get-Command $Iscc -CommandType Application).Source
-[string[]]$compilerOptions = if ($GsUsb) { @('/DGsUsb') } else { @('/Qp') }
-& $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss') |
-    Tee-Object -Variable compilerLog
+$compilerOptions = @('/Q')
+if ($GsUsb) { $compilerOptions += '/DGsUsb' }
+& $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
-if ($GsUsb -and !($compilerLog -match '^Compiler engine version: .*\b6\.7\.4\b')) {
-    throw 'The package was not built by the Inno Setup 6.7.4 compiler engine.'
-}
 $stem = "$releaseName-v$version-windows-x64"
 Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName
 if ($GsUsb) {
