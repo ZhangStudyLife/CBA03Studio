@@ -103,4 +103,5 @@ class Window : public QMainWindow {
     QJsonObject values() const;
     bool canFlash() const;
     void chooseFirmware();
+    void restoreConfiguration(const QString &path);
 };

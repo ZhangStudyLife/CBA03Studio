@@ -210,6 +210,7 @@ void Window::refresh() {
                       current.value("fault").toInt(-1) == 0);
     apply->setEnabled(ready && stream && !busy && validFeedback);
     modeBox->setDisabled(stream || busy);
+    mitRange->setDisabled(stream || busy);
     stop->setEnabled(active && !recovery && !flashing && !closing);
     estop->setEnabled(stop->isEnabled() && !legacy);
     const int row = endpointModel->rowFor(selected());
@@ -350,6 +351,45 @@ void Window::action(QString name) {
                                : QString("校准、测量与闭环动作可能驱动输出轴。");
     if (confirm("在实际电机上执行 " + name + "？" + warning))
         send({{"op", "action"}, {"name", name}});
+}
+void Window::restoreConfiguration(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        log(file.errorString());
+        return;
+    }
+    const auto bytes = file.read(maxLinkLineBytes + 1);
+    if (file.error() != QFileDevice::NoError) {
+        log(file.errorString());
+        return;
+    }
+    if (bytes.size() > maxLinkLineBytes) {
+        log("配置备份超过通信长度限制");
+        return;
+    }
+    const auto backup = QJsonDocument::fromJson(bytes).object();
+    const auto values = backup["values"].toObject();
+    if (backup["format"] != "CBA03-config-1" || values.isEmpty()) {
+        log("不支持的备份格式或内容为空");
+        return;
+    }
+    if (backup.contains("hardware") && backup["hardware"] != hardwareVersion) {
+        log("配置备份与当前硬件版本不匹配");
+        return;
+    }
+    const QJsonObject command{{"op", "restore"}, {"values", values}};
+    if (QJsonDocument(command).toJson(QJsonDocument::Compact).size() > maxLinkLineBytes) {
+        log("配置备份超过通信长度限制");
+        return;
+    }
+    auto question = QString("将 %1 个配置项写入节点 %2 的 RAM 并读回核对？中途失败时已写入的项会保留。")
+                        .arg(values.size())
+                        .arg(node->value());
+    const auto next = values["config.can_id"].toString();
+    if (!next.isEmpty() && next != QString::number(node->value()))
+        question += "\n恢复后节点号将改为 " + next + "，请确认总线上该地址未被占用。";
+    if (confirm(question) && restoreBtn->isEnabled())
+        send(command);
 }
 bool Window::canFlash() const {
     if (!ready || busy || closing || flashing || legacy || stream || recordDialog || recording.isOpen())
@@ -606,10 +646,11 @@ void Window::handle(const QJsonObject &o) {
     } else if (e == "backup") {
         QSaveFile file(backupPath);
         if (file.open(QIODevice::WriteOnly)) {
-            auto bytes =
-                QJsonDocument(
-                    QJsonObject{{"format", "CBA03-config-1"}, {"version", version->text()}, {"values", o["values"]}})
-                    .toJson();
+            auto bytes = QJsonDocument(QJsonObject{{"format", "CBA03-config-1"},
+                                                   {"version", version->text()},
+                                                   {"hardware", hardwareVersion},
+                                                   {"values", o["values"]}})
+                             .toJson();
             log(file.write(bytes) == bytes.size() && file.commit() ? "配置已备份：" + backupPath : file.errorString());
         } else
             log(file.errorString());

@@ -278,8 +278,20 @@ class WindowTest {
         QFile backup(w.backupPath);
         require(backup.open(QIODevice::ReadOnly), "cannot read backup");
         auto saved = QJsonDocument::fromJson(backup.readAll()).object();
-        require(saved.value("format") == "CBA03-config-1" && saved["values"].toObject()["config.gr"] == "8",
+        require(saved.value("format") == "CBA03-config-1" && saved["hardware"] == w.hardwareVersion &&
+                    saved["values"].toObject()["config.gr"] == "8",
                 "backup contents");
+        QFile invalidBackup(files.filePath("invalid.json"));
+        auto reject = [&](const QByteArray &bytes, const QString &reason) {
+            require(invalidBackup.open(QIODevice::WriteOnly) && invalidBackup.write(bytes) == bytes.size(),
+                    "cannot write invalid backup");
+            invalidBackup.close();
+            w.restoreConfiguration(invalidBackup.fileName());
+            require(!w.busy && w.notice->text().contains(reason), "invalid backup not rejected");
+        };
+        saved["hardware"] = "4.2.98";
+        reject(QJsonDocument(saved).toJson(), "硬件版本不匹配");
+        reject(QByteArray(maxLinkLineBytes + 1, ' '), "通信长度限制");
         w.send({{"op", "restore"}, {"values", QJsonObject{{"config.gr", "9"}}}});
         until([&] { return !w.busy; }, "restore did not complete");
         w.send({{"op", "read"}, {"name", "config.gr"}});
@@ -287,13 +299,13 @@ class WindowTest {
         w.modeBox->setCurrentIndex(4);
         w.send({{"op", "start"}, {"mode", 4}, {"values", w.values()}});
         until([&] { return w.stream && w.apply->isEnabled(); }, "simulated drive did not enable");
-        require(w.pulse.isActive(), "control timer did not start");
+        require(w.pulse.isActive() && !w.mitRange->isEnabled(), "missing control timer or unlocked MIT scale");
         w.fields["amps"]->setValue(0.1);
         w.motion(true);
         until([&] { return !w.busy && w.stream; }, "target change failed");
         w.send({{"op", "stop"}});
         until([&] { return !w.stream && w.start->isEnabled(); }, "simulated drive did not return to idle");
-        require(!w.pulse.isActive(), "control timer still running after stop");
+        require(!w.pulse.isActive() && w.mitRange->isEnabled(), "control timer or MIT scale not reset after stop");
         w.trace->setChecked(true);
         until([&] { return w.raw->toPlainText().contains("RX") && w.raw->toPlainText().contains("TX"); },
               "missing CAN trace");

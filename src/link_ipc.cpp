@@ -2,16 +2,13 @@
 #include <istream>
 #include <stdexcept>
 
-// A complete firmware descriptor is at most 64 KiB. Allow extra space for JSON and configuration backups.
-static constexpr qsizetype maxLineBytes = 256 * 1024;
-
 QJsonObject readLinkMessage(std::istream &input) {
     QByteArray line;
     char chunk[4096];
     for (;;) {
         input.getline(chunk, sizeof(chunk));
         const auto count = input.gcount() - (input.good() ? 1 : 0); // getline counts the delimiter but omits it.
-        if (input.bad() || (!count && input.fail() && !input.eof()) || count > maxLineBytes - line.size())
+        if (input.bad() || (!count && input.fail() && !input.eof()) || count > maxLinkLineBytes - line.size())
             throw std::runtime_error("通信指令读取失败或长度超限");
         if (input.fail() && !input.eof()) {
             line.append(chunk, count);
@@ -54,7 +51,7 @@ void LinkProcess::readEvents() {
         const auto end = bytes.indexOf('\n', offset);
         auto line = QByteArrayView(bytes).sliced(offset, (end < 0 ? bytes.size() : end) - offset);
         offset = end < 0 ? bytes.size() : end + 1;
-        if (discarding || line.size() > maxLineBytes - pending.size()) {
+        if (discarding || line.size() > maxLinkLineBytes - pending.size()) {
             pending.clear();
             discarding = end < 0;
             continue;

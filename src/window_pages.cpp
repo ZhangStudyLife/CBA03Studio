@@ -551,7 +551,7 @@ QWidget *Window::servicePage() {
     l->addWidget(maintenance);
     backupBtn = button("备份配置", files, [this] {
         auto path = QFileDialog::getSaveFileName(this, "备份设备配置", "CBA03-config.json", "JSON (*.json)");
-        if (!path.isEmpty()) {
+        if (!path.isEmpty() && backupBtn->isEnabled()) {
             backupPath = path;
             send({{"op", "backup"}});
         }
@@ -566,20 +566,8 @@ QWidget *Window::servicePage() {
     advanced->addLayout(tools);
     restoreBtn = button("从备份恢复到 RAM", tools, [this] {
         auto path = QFileDialog::getOpenFileName(this, "打开配置备份", {}, "JSON (*.json)");
-        if (path.isEmpty())
-            return;
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) {
-            log(f.errorString());
-            return;
-        }
-        auto o = QJsonDocument::fromJson(f.readAll()).object();
-        if (o["format"] != "CBA03-config-1" || !o["values"].isObject()) {
-            log("不支持的备份格式");
-            return;
-        }
-        if (confirm("将备份逐项写入当前设备 RAM 并读回核对？中途失败时已写入的项保留。"))
-            send({{"op", "restore"}, {"values", o["values"]}});
+        if (!path.isEmpty() && restoreBtn->isEnabled())
+            restoreConfiguration(path);
     });
     endpointActions["action.reboot"] = button("重启设备", tools, [this] { action("action.reboot"); });
     auto rescue = button("连接 Bootloader", tools, [this] {
