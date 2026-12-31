@@ -46,7 +46,7 @@ def precompile_cli(runtime):
     # Probe the bundled interpreter so only modules used at CLI startup get a bytecode cache.
     probe = ("import can, importlib.metadata, rmc.cli, sys\n"
              "for mod in tuple(sys.modules.values()): print(getattr(mod, '__file__', ''))")
-    modules = subprocess.check_output([runtime / "python.exe", "-B", "-X", "utf8", "-c", probe], encoding="utf-8")
+    modules = subprocess.check_output([runtime / "python.exe", "-B", "-s", "-X", "utf8", "-c", probe], encoding="utf-8")
     for path in set(map(Path, modules.splitlines())):
         if path.suffix == ".py" and path.is_relative_to(runtime):
             # ZIP extraction and installation can round timestamps. Check source hashes instead.

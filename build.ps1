@@ -67,6 +67,6 @@ if ($env:CBA03_BUILD_PYTHON) {
     py -3.12 "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
 }
 Check-Result
-& "$dist/runtime/python.exe" -B -X utf8 "$PSScriptRoot/tests/automation_test.py" "$dist" "$build/tests/CBA03Link.exe"
+& "$dist/runtime/python.exe" -B -s -X utf8 "$PSScriptRoot/tests/automation_test.py" "$dist" "$build/tests/CBA03Link.exe"
 Check-Result
 Write-Output "$dist/CBA03Studio.exe"
