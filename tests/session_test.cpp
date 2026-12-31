@@ -151,6 +151,16 @@ void configurationTest() {
     } catch (const std::runtime_error &) {
         require(bus.sent.isEmpty(), "restore changed parameters before validating the destination node");
     }
+    s.proto.endpoints["config.i_max"] = {{"id", 4}, {"type", "float"}, {"access", "rw"}, {"min", 0}, {"max", 12}};
+    for (const auto &values :
+         {QJsonObject{{"config.gr", "-1"}}, QJsonObject{{"config.gr", "9"}, {"config.i_max", "13"}}}) {
+        try {
+            s.runCommand({{"op", "restore"}, {"values", values}});
+            throw std::logic_error("restore accepted invalid drive limits");
+        } catch (const std::runtime_error &) {
+            require(bus.sent.isEmpty(), "restore started writing before all ranges were checked");
+        }
+    }
     for (auto name : {"action.reset_config", "action.erase_config"}) {
         ended = false;
         s.proto.endpoints[name] = {{"id", 3}, {"type", "function"}, {"access", "w"}};

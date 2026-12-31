@@ -221,11 +221,26 @@ int checkedNodeId(const QString &value) {
     require(ok && node >= 1 && node <= 127, "节点号须为 1 至 127");
     return node;
 }
-QString Protocol::write(const QString &name, const QString &value) {
-    auto o = ep(name);
-    auto type = o["type"].toString();
-    require(type != "function" && type != "void" && o["access"].toString().contains('w'), "端点不可写入");
+QByteArray encodeEndpointWrite(const QString &name, const QJsonObject &endpoint, const QString &value) {
+    const auto type = endpoint["type"].toString();
+    require(type != "function" && type != "void" && endpoint["access"].toString().contains('w'), "端点不可写入");
     const auto encoded = encodeValue(type, value);
+    const auto low = endpoint["min"], high = endpoint["max"];
+    if (name != "config.gr" && !low.isDouble() && !high.isDouble())
+        return encoded;
+    // Compare at wire precision. A value read back at a float32 limit can differ from its JSON decimal.
+    auto wire = [&](double number) { return type == "float" ? double(float(number)) : number; };
+    const double number = type == "bool" ? double(encoded[0] != 0) : wire(decodeValue(type, encoded).toDouble());
+    require(name != "config.gr" || number > 0, "减速比必须大于零");
+    require((!low.isDouble() || number >= wire(low.toDouble())) &&
+                (!high.isDouble() || number <= wire(high.toDouble())),
+            name + " 超出设备声明的参数范围");
+    return encoded;
+}
+QString Protocol::write(const QString &name, const QString &value) {
+    const auto o = ep(name);
+    const auto type = o["type"].toString();
+    const auto encoded = encodeEndpointWrite(name, o, value);
     const auto id = o["id"].toInt();
     const int newNode = name == "config.can_id" ? checkedNodeId(value) : node;
     const auto header = be16(id) + char(encoded.size());

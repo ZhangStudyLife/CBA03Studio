@@ -421,7 +421,7 @@ void Session::runCommand(QJsonObject c) {
                 auto ep = proto.ep(key);
                 require(key.startsWith("config.") && ep["access"] == "rw" && values[key].isString(),
                         "备份含不适用端点 " + key);
-                encodeValue(ep["type"].toString(), values[key].toString());
+                encodeEndpointWrite(key, ep, values[key].toString());
                 if (key == "config.can_id")
                     checkedNodeId(values[key].toString());
             }

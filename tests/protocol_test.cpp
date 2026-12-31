@@ -136,6 +136,18 @@ void writeVerificationTest() {
         const auto id = (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
         bus.replies.push_back({id, f.data.left(4) + encodeValue("float", "9")});
     };
+    for (auto value : {"0", "-1"})
+        expectRejected([&] { protocol.write("config.gr", value); }, "non-positive gear reached device");
+    const QJsonObject current{{"id", 5}, {"access", "rw"}, {"type", "float"}, {"min", 0.001}, {"max", 0.012}};
+    protocol.endpoints["config.test"] = current;
+    for (auto value : {"0.0009", "0.0121"})
+        expectRejected([&] { protocol.write("config.test", value); }, "out-of-range parameter reached device");
+    for (auto value : {"0.001", "0.012"}) {
+        const auto original = encodeValue("float", value);
+        require(encodeEndpointWrite("config.test", current, decodeValue("float", original)) == original,
+                "float32 boundary did not round trip");
+    }
+    require(!writes && !reads, "invalid write sent CAN frames");
     require(protocol.write("config.gr", "9") == "9" && protocol.gear == 9 && writes == 1 && reads == 1,
             "readback did not verify an unacknowledged write");
     expectRejected([&] { protocol.write("config.gr", "8"); }, "unverified value accepted");
