@@ -122,10 +122,9 @@ QByteArray encodeValue(QString t, QString v) {
     if (t == "float" || t == "double") {
         double x = v.toDouble(&ok);
         require(ok && std::isfinite(x), "请输入有限数值");
-        if (t == "float") {
-            require(std::isfinite(float(x)), "数值超出 float 范围");
-            bits = std::bit_cast<quint32>(float(x));
-        } else
+        if (t == "float")
+            bits = floatBits(x);
+        else
             bits = std::bit_cast<quint64>(x);
     } else if (t == "bool") {
         require(QStringList{"true", "false", "1", "0"}.contains(v), "布尔值应为 true/false 或 1/0");
@@ -229,45 +228,60 @@ void Protocol::action(const QString &name) {
     require(ack.size() >= 4 && ack.mid(1, 2) == id, "动作应答不匹配");
 }
 void Protocol::loadLimits() {
-    for (auto key : {"gr", "i_max", "v_max", "p_max", "kp_max", "kd_max", "kt", "can_timeout"}) {
-        limits[key] = read("config." + QString(key)).toDouble();
-    }
+    auto measured = [&](const QString &key) {
+        bool ok = false;
+        const double value = read("config." + key).toDouble(&ok);
+        if (!ok || !std::isfinite(value) || value < 0)
+            throw std::runtime_error(("实机控制参数无效：config." + key).toStdString());
+        return value;
+    };
+    for (auto key : {"gr", "i_max", "v_max", "p_max", "kp_max", "kd_max", "kt", "can_timeout"})
+        limits[key] = measured(key);
     gear = limits["gr"];
     require(gear > 0, "减速比无效");
-    limits["tau"] = endpoints.contains("config.mit_tau_max") ? read("config.mit_tau_max").toDouble() : 0;
-    if (limits["tau"] <= 0)
-        limits["tau"] = limits["i_max"] * gear * limits["kt"];
+    // Some firmware builds with the same revision differ in whether this endpoint exists.
+    limits["tau"] = endpoints.contains("config.mit_tau_max") ? measured("mit_tau_max") : 0;
+    if (limits["tau"] == 0)
+        limits["tau"] = limits["i_max"] * limits["kt"] * gear;
+    require(limits["tau"] <= std::numeric_limits<float>::max(), "实机力矩量程无效");
 }
 QByteArray Protocol::control(int mode, const QJsonObject &v) {
-    double p = v["p"].toDouble(), velocity = v["v"].toDouble(), kp = v["kp"].toDouble(), kd = v["kd"].toDouble();
-    double torque = v["tau"].toDouble(), current = v["i"].toDouble(), rpm = v["rpm"].toDouble();
-    require(gear > 0, "实机减速比无效");
-    if (mode == 1 || mode == 2)
+    auto number = [&](const char *key) {
+        const auto field = v.value(QLatin1StringView(key));
+        require(field.isDouble() && std::isfinite(field.toDouble()), "控制指令缺少有效数值");
+        return field.toDouble();
+    };
+    require(std::isfinite(gear) && gear > 0, "实机减速比无效");
+    if (mode == 1 || mode == 2) {
+        const double current = number("i");
         require(current >= 0 && current <= limits["i_max"], "限流超出实机范围");
-    if (mode == 1) {
+        if (mode == 2)
+            return floating(number("v")) + floating(current);
+        const double p = number("p"), rpm = number("rpm");
         require(rpm > 0 && rpm <= 32767, "位置控制需要正的 RPM 限速");
         if (fd)
             return floating(p) + floating(rpm) + floating(current);
         require(current <= 3276.7 && qRound(rpm) > 0, "经典 CAN 限幅无法表示");
         return floating(p) + be16(qRound(rpm)) + be16(qRound(current * 10));
     }
-    if (mode == 2)
-        return floating(velocity) + floating(current);
     if (mode == 3) {
+        const double torque = number("tau");
         require(std::abs(torque) <= limits["tau"], "目标力矩超出实机量程");
         return floating(torque / gear);
     }
     if (mode == 4) {
-        require(std::abs(v["amps"].toDouble()) <= limits["i_max"], "目标电流超出实机限幅");
-        return floating(v["amps"].toDouble());
+        const double amps = number("amps");
+        require(std::abs(amps) <= limits["i_max"], "目标电流超出实机限幅");
+        return floating(amps);
     }
     require(mode == 0, "未知模式");
     auto quant = [](double x, double lo, double hi, int bits) {
-        require(hi > lo && x >= lo && x <= hi, "MIT 目标超出当前固件量程");
+        require(std::isfinite(hi) && hi > lo && x >= lo && x <= hi, "MIT 目标超出当前固件量程");
         return quint64(qRound64((x - lo) / (hi - lo) * ((1u << bits) - 1)));
     };
     double pm = limits["p_max"];
     if (pm <= 0) {
+        // Unreleased 1.0.7 images exist with both scales.
         if (firmware > 0 && firmware <= 0x010006)
             pm = 1;
         else {
@@ -276,9 +290,13 @@ QByteArray Protocol::control(int mode, const QJsonObject &v) {
         }
     }
     double vm = limits["v_max"] > 0 ? limits["v_max"] : 1.0;
-    quint64 pack = quant(p, -pm, pm, 16) << 48 | quant(velocity, -vm, vm, 12) << 36 |
-                   quant(kp, 0, limits["kp_max"], 12) << 24 | quant(kd, 0, limits["kd_max"], 12) << 12 |
-                   quant(torque, -limits["tau"], limits["tau"], 12);
+    auto gain = [&](double value, double limit) {
+        // A zero configured gain still admits zero, encoded as zero in the firmware's unit-width field.
+        return limit == 0 && value == 0 ? quint64(0) : quant(value, 0, limit, 12);
+    };
+    quint64 pack = quant(number("p"), -pm, pm, 16) << 48 | quant(number("v"), -vm, vm, 12) << 36 |
+                   gain(number("kp"), limits["kp_max"]) << 24 | gain(number("kd"), limits["kd_max"]) << 12 |
+                   quant(number("tau"), -limits["tau"], limits["tau"], 12);
     QByteArray bytes(8, 0);
     qToBigEndian(pack, bytes.data());
     return bytes;

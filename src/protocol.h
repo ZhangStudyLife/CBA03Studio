@@ -3,7 +3,9 @@
 #include <QtCore>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 struct Frame {
     quint32 id = 0;
@@ -32,7 +34,11 @@ inline QByteArray be16(quint16 n) {
 }
 inline quint32 u32(QByteArrayView b) { return qFromBigEndian<quint32>(b.data()); }
 inline float real32(QByteArrayView b) { return std::bit_cast<float>(u32(b)); }
-inline QByteArray floating(float n) { return be32(std::bit_cast<quint32>(n)); }
+inline quint32 floatBits(double n) {
+    require(std::abs(n) <= std::numeric_limits<float>::max(), "数值超出 float 范围");
+    return std::bit_cast<quint32>(float(n));
+}
+inline QByteArray floating(double n) { return be32(floatBits(n)); }
 struct CanNoReply : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

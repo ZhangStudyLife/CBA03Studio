@@ -180,6 +180,16 @@ int main() {
         s.legacy = true;
         s.runCommand({{"op", "stop"}});
         require(!s.ownsMotor && !bus.sent.last().ext && bus.sent.last().data.toHex() == "02", "legacy stop encoding");
+        const auto sent = bus.sent.size();
+        for (const auto &command : {QJsonObject{{"op", "legacy"}, {"opcode", 5}, {"a", 1e100}, {"b", 1}},
+                                    QJsonObject{{"op", "legacy"}, {"opcode", 1}, {"a", 1}}}) {
+            try {
+                s.runCommand(command);
+                return 5;
+            } catch (const std::runtime_error &) {
+                require(bus.sent.size() == sent, "invalid legacy command reached the bus");
+            }
+        }
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

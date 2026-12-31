@@ -178,11 +178,11 @@ void Session::legacyPoll() {
 }
 
 void Session::legacyCommand(const QJsonObject &c) {
-    int op = c["opcode"].toInt();
-    auto a = c["a"].toDouble(), b = c["b"].toDouble();
+    int op = c["opcode"].toInt(-1);
+    auto a = c["a"].toDouble(qQNaN()), b = c["b"].toDouble(qQNaN());
     auto le = [](double n) {
         QByteArray bytes(4, 0);
-        qToLittleEndian(std::bit_cast<quint32>(float(n)), bytes.data());
+        qToLittleEndian(floatBits(n), bytes.data());
         return bytes;
     };
     if (op == 1 || op == 2 || op == 3) {
@@ -190,7 +190,7 @@ void Session::legacyCommand(const QJsonObject &c) {
         return;
     }
     if (op == 4 || op == 5) {
-        require(a == int(a) && a >= 0 && a <= 26 && b == int(b) && b >= 0 && b <= 26, "变量编号须为 0–26 的整数");
+        require(a >= 0 && a <= 26 && a == int(a) && b >= 0 && b <= 26 && b == int(b), "变量编号须为 0–26 的整数");
         auto reply = legacyRequest(op, QByteArray(1, char(a)) + char(b), true);
         QStringList values;
         for (int i : {0, 4})
@@ -284,7 +284,7 @@ void Session::connectMotor(QByteArray b) {
     output("version", {{"hw", hardware}, {"fw", version(proto.firmware)}});
     proto.describe();
     proto.gear = proto.read("config.gr").toDouble();
-    require(proto.gear > 0, "减速比无效");
+    require(std::isfinite(proto.gear) && proto.gear > 0, "减速比无效");
     setWatches({});
     QJsonArray list;
     for (const auto &ep : proto.endpoints)
@@ -377,11 +377,11 @@ void Session::runCommand(QJsonObject c) {
     }
     require(!boot || op == "upgrade", "当前处于 Bootloader 模式");
     if (op == "start") {
-        start(c["mode"].toInt(), c["values"].toObject());
+        start(c["mode"].toInt(-1), c["values"].toObject());
         return;
     }
     if (op == "update") {
-        require(driving && c["mode"].toInt() == mode, "连续控制未运行或模式已改变");
+        require(driving && c["mode"].toInt(-1) == mode, "连续控制未运行或模式已改变");
         target = proto.control(mode, c["values"].toObject());
         return;
     }

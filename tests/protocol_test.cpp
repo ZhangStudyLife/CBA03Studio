@@ -20,6 +20,15 @@ class SimulatedBus final : public Channel {
     void flush() override { replies.clear(); }
 };
 
+void expectRejected(const std::function<void()> &request, const char *reason) {
+    try {
+        request();
+    } catch (const std::runtime_error &) {
+        return;
+    }
+    throw std::runtime_error(reason);
+}
+
 void controlTest() {
     SimulatedBus bus;
     Protocol protocol{bus, 1, 0, false};
@@ -29,6 +38,9 @@ void controlTest() {
     QJsonObject target = {{"p", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}, {"rpm", 20}, {"i", 2}};
     require(protocol.control(0, target).toHex() == "ffff800000000800", "1.0.5 MIT 位置量程错误");
     protocol.firmware = 0x010007;
+    expectRejected([&] { protocol.control(0, target); }, "ambiguous firmware silently chose an MIT scale");
+    target["mitRange"] = 1.0;
+    require(protocol.control(0, target).toHex() == "ffff800000000800", "older 1.0.7 MIT scale");
     target["p"] = 12.5;
     target["mitRange"] = 12.5;
     require(protocol.control(0, target).toHex() == "ffff800000000800", "新版 MIT 位置量程错误");
@@ -42,6 +54,50 @@ void controlTest() {
     require(protocol.control(3, target) == floating(1), "输出轴力矩换算错误");
     target["amps"] = -2;
     require(protocol.control(4, target) == floating(-2), "电流编码错误");
+    target["p"] = 1e100;
+    expectRejected([&] { protocol.control(1, target); }, "CSP accepted a position outside float32");
+    target["v"] = "bad";
+    expectRejected([&] { protocol.control(2, target); }, "CSV treated invalid velocity as zero");
+    expectRejected([&] { protocol.control(4, {}); }, "missing current became zero");
+}
+
+void measuredLimitsTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.firmware = 0x010106;
+    QMap<int, QByteArray> values;
+    auto parameter = [&](QString name, QString value) {
+        int id = values.size() + 1;
+        protocol.endpoints["config." + name] = {{"id", id}, {"type", "float"}, {"access", "r"}};
+        values[id] = encodeValue("float", value);
+    };
+    parameter("gr", "9");
+    parameter("kt", "0.125");
+    parameter("i_max", "4");
+    parameter("v_max", "65");
+    parameter("p_max", "0");
+    parameter("kp_max", "0");
+    parameter("kd_max", "0");
+    parameter("can_timeout", "100");
+    bus.onSend = [&](const Frame &f) {
+        const int endpoint = qFromBigEndian<quint16>(f.data.constData() + 1);
+        const auto id = (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + values.value(endpoint)});
+    };
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 4.5, "missing torque endpoint did not use i_max * kt * gr");
+    parameter("mit_tau_max", "5");
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 5, "explicit MIT full scale ignored");
+    QJsonObject target{{"p", 12.5}, {"mitRange", 12.5}, {"v", 65}, {"kp", 0}, {"kd", 0}, {"tau", 5}};
+    require(protocol.control(0, target).toHex() == "fffffff000000fff", "zero gains or explicit torque scale");
+    target["kp"] = 0.1;
+    expectRejected([&] { protocol.control(0, target); }, "nonzero gain despite a zero configured maximum");
+    values[9] = encodeValue("float", "0");
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 4.5, "zero MIT full scale did not use i_max * kt * gr");
+    values[9] = QByteArray::fromHex("0000807f");
+    expectRejected([&] { protocol.loadLimits(); }, "non-finite measured scale accepted");
 }
 
 void endpointTest() {
@@ -165,6 +221,7 @@ void descriptorTimeoutTest() {
 int main() {
     try {
         controlTest();
+        measuredLimitsTest();
         endpointTest();
         queryTest();
         narrowNodeTest();
