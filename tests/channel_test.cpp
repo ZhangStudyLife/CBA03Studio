@@ -46,7 +46,14 @@ int main() {
             return 5;
         } catch (const CanNoReply &) {
         }
-        cancelled = true;
+        bus.observe = [&](const Frame &f) {
+            seen.append(f.id);
+            cancelled = true;
+        };
+        bus.enqueue({4, {}});
+        bus.enqueue({5, {}});
+        bus.pump();
+        require(seen == QList<quint32>{1, 2, 4}, "cancelled pump processed the entire backlog");
         try {
             bus.wait(match, 100);
             return 6;

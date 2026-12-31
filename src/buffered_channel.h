@@ -38,14 +38,18 @@ class BufferedChannel : public Channel {
     std::function<void(const Frame &)> observe, observeTx;
     explicit BufferedChannel(std::function<bool()> cancel) : interrupted(std::move(cancel)) {}
     void pump(bool monitoring = false) {
+        std::unique_lock guard(mutex);
+        if (frames.empty() && !busError && !counterStatus)
+            return;
         std::deque<Frame> received;
-        {
-            std::lock_guard guard(mutex);
-            received.swap(frames);
-        }
-        for (const auto &f : received)
-            if (observe)
+        received.swap(frames);
+        guard.unlock();
+        if (observe)
+            for (const auto &f : received) {
+                if (interrupted())
+                    break;
                 observe(f);
+            }
         const bool countersReported = counterStatus.exchange(false);
         require(!busError.exchange(false) && (monitoring || !countersReported), "CAN 总线报错");
     }

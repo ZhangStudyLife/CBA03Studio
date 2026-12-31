@@ -18,15 +18,39 @@ void pollingTest() {
     std::atomic_bool ended = false, interrupted = false;
     RecordingBus bus([] { return false; });
     int samples = 0;
-    Session s(bus, 1, false, ended, interrupted, [&](QString event, QJsonObject) { samples += event == "sample"; });
+    QJsonObject last;
+    Session s(bus, 1, false, ended, interrupted, [&](QString event, QJsonObject data) {
+        if (event == "sample") {
+            ++samples;
+            last = data;
+        }
+    });
     s.proto.gear = 1;
+    s.proto.endpoints["telemetry.torque"] = {{"id", 7}, {"type", "float"}, {"access", "r"}};
+    s.proto.endpoints["telemetry.test"] = {{"id", 8}, {"type", "int16"}, {"access", "r"}};
+    s.runCommand({{"op", "watch"}, {"names", QJsonArray{"telemetry.test"}}});
+    bool respond = true;
     bus.observeTx = [&](const Frame &frame) {
         const auto type = (frame.id >> 18) & 255;
-        bus.enqueue({(type << 18) | (254u << 10) | (1u << 2), frame.data});
+        const auto id = (type << 18) | (254u << 10) | (1u << 2);
+        if (type != 0x20)
+            bus.enqueue({id, frame.data});
+        else if (respond) {
+            auto value = frame.data[2] == 7 ? encodeValue("float", "2.5") : encodeValue("int16", "-25");
+            bus.enqueue({id, frame.data.left(3) + char(value.size()) + value});
+        }
     };
     for (int i = 0; i < 1001; ++i)
         s.poll();
     require(samples == 1000, "fast telemetry lost complete samples");
+    require(last["torque"] == 2.5 && last["telemetry.torque"] == 2.5 && last["telemetry.test"] == -25,
+            "watch decoding");
+    respond = false;
+    s.poll();
+    s.poll();
+    require(samples == 1002 && !last.contains("torque") && !last.contains("telemetry.torque") &&
+                !last.contains("telemetry.test"),
+            "missed watch replies reused stale readings");
 }
 
 void preflightTest() {

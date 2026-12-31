@@ -16,6 +16,10 @@ inline void require(bool ok, const QString &why) {
     if (!ok)
         throw std::runtime_error(why.toUtf8().constData());
 }
+inline void require(bool ok, const char *why) {
+    if (!ok)
+        throw std::runtime_error(why);
+}
 inline QByteArray be32(quint32 n) {
     QByteArray b(4, 0);
     qToBigEndian(n, b.data());

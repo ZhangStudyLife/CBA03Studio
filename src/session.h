@@ -33,11 +33,17 @@ class Session {
         bool fresh = false;
     };
     std::array<Reply, 0x47 - 0x41 + 1> received{};
-    QMap<int, QString> watches;
+    struct Watch {
+        QString name, type;
+        QByteArray request;
+        bool fresh = false;
+    };
+    QMap<int, Watch> watches;
     int queryIndex = 0, mode = 0;
     QByteArray target;
     bool trace = false, group = false;
     void setWatches(QJsonArray names);
+    void publishSample(Clock::time_point now);
     bool isHeartbeat(const Frame &frame) const;
     bool heartbeatFresh(Clock::time_point now) const;
     void observeQuery(const Frame &frame);

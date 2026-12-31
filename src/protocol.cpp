@@ -1,11 +1,13 @@
 #include "protocol.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <utility>
 void Protocol::send(int pri, int type, QByteArray data, int sequence, int dest) {
     quint32 id = (quint32(pri) << 26) | (quint32(type) << 18) | (quint32(dest < 0 ? node : dest) << 10) | (254u << 2) |
                  (sequence & 3);
-    bus.send({id, data, true, fd});
+    bus.send({id, std::move(data), true, fd});
 }
 bool Protocol::isReply(const Frame &f, int type, int sequence) const {
     return f.ext && f.fd == fd && int((f.id >> 18) & 255) == type && int((f.id >> 2) & 255) == node &&
@@ -96,8 +98,10 @@ void Protocol::describe() {
     endpoints = found;
 }
 QJsonObject Protocol::ep(const QString &name) const {
-    require(endpoints.contains(name), "当前固件无端点 " + name);
-    return endpoints.value(name);
+    const auto it = endpoints.constFind(name);
+    if (it == endpoints.cend())
+        throw std::runtime_error(("当前固件无端点 " + name).toStdString());
+    return it.value();
 }
 static int width(const QString &t) {
     if (t == "bool" || t.endsWith("8"))
@@ -141,8 +145,9 @@ QByteArray encodeValue(QString t, QString v) {
 QString decodeValue(QString t, QByteArrayView b) {
     int n = width(t);
     require(b.size() == n, "参数应答长度错误");
-    QByteArray padded = b.toByteArray().leftJustified(8, 0);
-    quint64 v = qFromLittleEndian<quint64>(padded.data());
+    quint64 v = 0;
+    std::memcpy(&v, b.data(), n);
+    v = qFromLittleEndian(v);
     if (t == "float")
         return QString::number(std::bit_cast<float>(quint32(v)), 'g', 9);
     if (t == "double")

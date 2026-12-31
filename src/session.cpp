@@ -3,25 +3,44 @@
 #include <cmath>
 #include <numbers>
 #include <thread>
+#include <utility>
 using namespace std::chrono_literals;
 namespace {
 QString version(quint32 v) { return QString("%1.%2.%3").arg(v >> 16).arg((v >> 8) & 255).arg(v & 255); }
 } // namespace
 
 void Session::setWatches(QJsonArray names) {
-    for (const auto &key : watches)
-        latest.remove(key);
+    for (const auto &watch : std::as_const(watches))
+        latest.remove(watch.name);
+    latest.remove("torque");
     watches.clear();
     names.append("telemetry.torque");
     for (auto v : names) {
         QString name = v.toString();
-        if (!name.startsWith("telemetry.") || !proto.endpoints.contains(name))
+        const auto ep = proto.endpoints.constFind(name);
+        if (!name.startsWith("telemetry.") || ep == proto.endpoints.cend() ||
+            !ep->value("access").toString().contains('r'))
             continue;
-        auto ep = proto.ep(name);
-        auto type = ep["type"].toString();
-        if (ep["access"].toString().contains('r') && type != "double" && !type.endsWith("64"))
-            watches.insert(ep["id"].toInt(), name);
+        const auto type = ep->value("type").toString();
+        if (type == "double" || type.endsWith("64") || type == "function" || type == "void")
+            continue;
+        const auto id = ep->value("id").toInt();
+        watches.insert(id, {name, type, QByteArray(1, 0) + be16(id) + char(4) + be32(0)});
     }
+}
+
+void Session::publishSample(Clock::time_point now) {
+    for (auto &watch : watches) {
+        if (!watch.fresh) {
+            latest.remove(watch.name);
+            if (watch.name == "telemetry.torque")
+                latest.remove("torque");
+        }
+        watch.fresh = false;
+    }
+    latest["axis"] = heartbeatFresh(now) ? axis : -1;
+    latest["stream"] = driving;
+    output("sample", latest);
 }
 
 void Session::observeQuery(const Frame &f) {
@@ -31,13 +50,19 @@ void Session::observeQuery(const Frame &f) {
     int type = (f.id >> 18) & 255;
     if (type == 0x20 && f.data.size() >= 4) {
         int id = qFromBigEndian<quint16>(f.data.constData() + 1), size = quint8(f.data[3]);
-        auto key = watches.value(id);
-        if (!key.isEmpty() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
-            QString t = proto.ep(key)["type"].toString();
-            auto decoded = decodeValue(t, QByteArrayView(f.data).sliced(4, size));
-            latest[key] = t == "bool" ? double(decoded == "true") : decoded.toDouble();
-            if (key == "telemetry.torque")
-                latest["torque"] = latest[key];
+        auto watch = watches.find(id);
+        if (watch != watches.end() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
+            double value;
+            if (watch->type == "float" && size == 4)
+                value = std::bit_cast<float>(qFromLittleEndian<quint32>(f.data.constData() + 4));
+            else {
+                const auto decoded = decodeValue(watch->type, QByteArrayView(f.data).sliced(4, size));
+                value = watch->type == "bool" ? double(decoded == "true") : decoded.toDouble();
+            }
+            watch->fresh = true;
+            latest[watch->name] = value;
+            if (watch->name == "telemetry.torque")
+                latest["torque"] = value;
         }
         return;
     }
@@ -89,20 +114,18 @@ std::chrono::microseconds Session::pollInterval(int bitrate) const {
 
 void Session::poll() {
     static constexpr int types[] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x47};
+    static const QByteArray zeros(8, 0), faultQuery = QByteArray::fromHex("0500000000000000");
     bus.pump(!driving && !ownsMotor);
     auto now = Clock::now();
     for (int type : types) {
         if (ended || interruptWait)
             return;
-        QByteArray data(8, 0);
-        if (type == 0x45)
-            data[0] = 5;
-        proto.send(5, type, data);
+        proto.send(5, type, type == 0x45 ? faultQuery : zeros);
     }
-    for (auto it = watches.cbegin(); it != watches.cend(); ++it) {
+    for (const auto &watch : std::as_const(watches)) {
         if (ended || interruptWait)
             return;
-        proto.send(4, 0x20, QByteArray(1, 0) + be16(it.key()) + char(4) + be32(0), 0);
+        proto.send(4, 0x20, watch.request);
     }
     // Discovery and descriptor reads can take longer than the first telemetry timeout.
     if (pollStart == Clock::time_point{})
@@ -118,9 +141,7 @@ void Session::poll() {
         // Fast replies can share a clock tick with publication of the preceding sample.
         for (auto &reply : received)
             reply.fresh = false;
-        latest["axis"] = heartbeatFresh(now) ? axis : -1;
-        latest["stream"] = driving;
-        output("sample", latest);
+        publishSample(now);
     }
 }
 
@@ -286,9 +307,7 @@ void Session::sample() {
     auto e = proto.query(0x45, QByteArray(1, 5)).data;
     require(e.size() >= 8 && e[0] == 5, "故障回包无效");
     latest["fault"] = int(u32(QByteArrayView(e).sliced(4)));
-    latest["axis"] = heartbeatFresh(Clock::now()) ? axis : -1;
-    latest["stream"] = driving;
-    output("sample", latest);
+    publishSample(Clock::now());
     require(!ended && !interruptWait, "操作已中断");
     require(heartbeatFresh(Clock::now()), "未收到近期心跳，请检查心跳配置");
     require(faultSummary == 0, "设备心跳报告故障");
