@@ -65,8 +65,8 @@ Window::Window(bool selfTest) {
     }
     connect(&uiClock, &QTimer::timeout, this, [this] {
         if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream && !flashing &&
-            !recording.isOpen() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget() &&
-            updater.apply())
+            !recording.isOpen() && !firmwarePanel->active() && !QApplication::activeModalWidget() &&
+            !QApplication::activePopupWidget() && updater.apply())
             close();
     });
 
@@ -161,6 +161,7 @@ void Window::refresh() {
     backupBtn->setEnabled(idle);
     restoreBtn->setEnabled(idle);
     flashBtn->setEnabled(canFlash());
+    firmwarePanel->setEnabled(!busy && !stream && !flashing);
     for (auto b : findChildren<QPushButton *>())
         if (b->property("endpoint").isValid())
             b->setEnabled(idle && endpoints.contains(b->property("endpoint").toString()));
@@ -194,6 +195,7 @@ void Window::clearLive() {
     version->clear();
     hardwareVersion.clear();
     firmwareVersion.clear();
+    firmwarePanel->setDevice({}, {});
     state->clear();
     limitsText->clear();
     unknownMitRange = false;
@@ -269,12 +271,13 @@ bool Window::canFlash() const {
                         current.value("axis").toInt(-1) == 1 && current.value("fault").toInt(-1) == 0);
 }
 void Window::chooseFirmware() {
-    auto path = QFileDialog::getOpenFileName(this, "选择 CBA03 应用固件", {}, "固件 (*.bin *.hex)");
+    auto path =
+        QFileDialog::getOpenFileName(this, "选择 CBA03 应用固件", firmwarePanel->suggestedPath(), "固件 (*.bin *.hex)");
     if (path.isEmpty())
         return;
     QByteArray image;
     try {
-        image = firmwareImage(path);
+        image = firmwareImage(path, firmwarePanel->expectedDigest(path));
     } catch (const std::exception &e) {
         log(QString::fromUtf8(e.what()));
         return;
@@ -381,6 +384,7 @@ void Window::handle(QJsonObject o) {
     } else if (e == "version") {
         hardwareVersion = o["hw"].toString();
         firmwareVersion = o["fw"].toString();
+        firmwarePanel->setDevice(hardwareVersion, firmwareVersion);
         unknownMitRange = QVersionNumber::fromString(firmwareVersion) > QVersionNumber(1, 0, 6);
         mitRange->setCurrentIndex(0);
         mitRange->setVisible(unknownMitRange && modeBox->currentIndex() == 0);

@@ -528,6 +528,8 @@ QWidget *Window::servicePage() {
     flashBtn = button("应用固件升级", files, [this] { chooseFirmware(); });
     flashBtn->setToolTip("适用于 CBA03 4.2.89。电机空闲、无故障并结束 CSV 记录，或连接 Bootloader 后可用。");
     files->addStretch();
+    firmwarePanel = new FirmwarePanel;
+    l->addWidget(firmwarePanel);
     auto advanced = disclosure(l, "高级维护与诊断");
     auto tools = new QHBoxLayout;
     advanced->addLayout(tools);

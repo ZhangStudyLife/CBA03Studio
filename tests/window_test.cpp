@@ -59,6 +59,19 @@ class WindowTest {
                     "navigation did not select page");
         }
         require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled(), "offline controls");
+        auto panel = w.firmwarePanel;
+        require(!panel->active() && panel->check->isEnabled() && !panel->compile->isEnabled(),
+                "unexpected source lookup");
+        panel->source = {{"version", "1.1.6"}, {"commit", QString(40, 'a')}, {"unreleased", false}};
+        panel->setDevice("4.2.89", "1.0.7");
+        require(panel->summary->text().contains("上游版本较新") && panel->compile->isEnabled(), "firmware comparison");
+        panel->setDevice("4.2.98", "1.1.5");
+        require(!panel->compile->isEnabled(), "wrong board offered build");
+        panel->source["unreleased"] = true;
+        panel->setDevice("4.2.89", "1.0.7");
+        require(!panel->compile->isEnabled(), "development build offered");
+        panel->source = {};
+        panel->setDevice({}, {});
         for (auto size : {QSize(1024, 650), QSize(1280, 800)}) {
             w.resize(size);
             w.show();

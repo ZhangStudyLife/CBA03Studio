@@ -2,6 +2,7 @@
 #include "plot.h"
 #include "link_ipc.h"
 #include "updater.h"
+#include "firmware_panel.h"
 #include <QtWidgets>
 class Window : public QMainWindow {
   public:
@@ -49,6 +50,7 @@ class Window : public QMainWindow {
     QJsonObject current;
     QString backupPath;
     QString hardwareVersion, firmwareVersion;
+    FirmwarePanel *firmwarePanel;
     QStringList csvEndpoints;
     void updateWatches();
     QFile recording;
