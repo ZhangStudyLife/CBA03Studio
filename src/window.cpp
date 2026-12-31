@@ -192,9 +192,12 @@ void Window::refresh() {
     bool active = worker.state() != QProcess::NotRunning;
     bool fresh = lastSample >= 0 && timer.elapsed() - lastSample < feedbackTimeoutMs;
     bool idle = ready && !busy && !stream && !recovery && !legacy;
-    const bool positionMode = modeBox->currentIndex() <= 1;
+    const int mode = modeBox->currentIndex();
+    const bool positionMode = mode <= 1;
+    const bool needsVelocity = mode == 0 || mode == 2;
     const bool hasPosition = current.value("pos").isDouble();
-    const bool validFeedback = fresh && (!positionMode || hasPosition);
+    const bool validFeedback =
+        fresh && (!positionMode || hasPosition) && (!needsVelocity || current.value("vel").isDouble());
     record->setEnabled(ready && !recovery && !flashing && !closing && !recordDialog);
     usePosition->setEnabled(ready && fresh && hasPosition && positionMode);
     legacySend->setEnabled(ready && legacy && !busy);
@@ -620,7 +623,8 @@ void Window::handle(const QJsonObject &o) {
         const bool stateChanged = current.isEmpty() || now - lastSample >= feedbackTimeoutMs ||
                                   o["axis"] != current.value("axis") || o["fault"] != current.value("fault");
         const bool hasPosition = o["pos"].isDouble();
-        const bool positionValidityChanged = hasPosition != current.value("pos").isDouble();
+        const bool feedbackChanged =
+            hasPosition != current.value("pos").isDouble() || o["vel"].isDouble() != current.value("vel").isDouble();
         current = o;
         lastSample = now;
         if (stateChanged) {
@@ -640,7 +644,7 @@ void Window::handle(const QJsonObject &o) {
                 plots[i]->add(sampleSeconds, value.toDouble());
         if (recording.isOpen())
             recordSample(o);
-        if (!stateChanged && !positionValidityChanged)
+        if (!stateChanged && !feedbackChanged)
             return;
     } else if (e == "value") {
         QString key = o["name"].toString();

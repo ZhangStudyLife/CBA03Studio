@@ -198,13 +198,20 @@ class WindowTest {
         w.signalBox[0]->setCurrentIndex(0);
         w.signalBox[1]->setCurrentIndex(2);
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        require(!w.start->isEnabled(), "MIT offered with missing velocity");
+        w.modeBox->setCurrentIndex(2);
+        require(!w.start->isEnabled(), "CSV offered with missing velocity");
+        w.modeBox->setCurrentIndex(1);
+        require(w.start->isEnabled(), "CSP incorrectly requires velocity");
+        w.modeBox->setCurrentIndex(0);
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}, {"vel", 0}});
         require(w.start->isEnabled() && w.usePosition->isEnabled() && w.cards["pos"]->text() == "2.250",
                 "fresh sample");
         w.fields["p"]->setValue(1.5);
-        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", QJsonValue::Null}});
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", QJsonValue::Null}, {"vel", 0}});
         require(!w.start->isEnabled() && !w.usePosition->isEnabled() && w.cards["pos"]->text() == "—",
                 "position controls enabled without a measurement");
-        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}, {"vel", 0}});
         require(w.start->isEnabled() && w.usePosition->isEnabled() && w.fields["p"]->value() == 1.5,
                 "position recovery lost the entered target");
         until([&] { return w.status->text() == "反馈超时"; }, "missing feedback timeout");
