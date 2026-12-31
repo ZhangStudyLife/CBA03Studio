@@ -51,10 +51,9 @@ function Test-Payload($Path) {
     foreach ($file in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
         Check-Metadata (Join-Path $Path $file)
     }
-    $required = @('studio-channel.txt','platforms/qwindows.dll','libusb-1.0.dll','qt.conf')
-    if (!$Factory) {
-        $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/gsusb-canfd.txt','licenses/inno-setup.txt')
-    }
+    $required = @('studio-channel.txt','platforms/qwindows.dll','imageformats/qico.dll','tls/qschannelbackend.dll','libusb-1.0.dll','qt.conf')
+    $required += @('LICENSE','THIRD_PARTY_LICENSES.md','licenses/MSYS2-packages.txt','licenses/inno-setup.txt')
+    if ($Factory) { $required += 'licenses/libusb.txt' } else { $required += 'licenses/gsusb-canfd.txt' }
     foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $Path $file) -PathType Leaf)) { throw "$Path is missing $file." }
     }
@@ -66,8 +65,14 @@ function Test-Payload($Path) {
     }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Studio.exe') '--self-test -platform windows'
     $contract = & (Join-Path $Path 'CBA03Studio.exe') schema | ConvertFrom-Json
-    if ($LASTEXITCODE -or $contract.api_version -ne 1 -or !$contract.commands.bench) {
+    $expectedRmc = ((Select-String -LiteralPath (Join-Path $Path 'automation/requirements.txt') -Pattern '^robotmc==').Line -split '==')[1]
+    if ($LASTEXITCODE -or $contract.api_version -ne 1 -or !$contract.commands.bench -or !$contract.commands.firmware -or
+        $contract.studio_version -cne $version -or $contract.rmc_version -cne $expectedRmc) {
         throw 'Installed Studio did not provide the automation contract.'
+    }
+    $metadata = @(Get-ChildItem -LiteralPath "$Path/runtime/Lib/site-packages" -Directory -Filter 'robotmc-*.dist-info')
+    if ($metadata.Count -ne 1 -or $metadata[0].Name -cne "robotmc-$($contract.rmc_version).dist-info") {
+        throw 'Installed robotmc metadata does not match the loaded SDK.'
     }
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Link.exe') $null 2
     Invoke-CheckedProcess (Join-Path $Path 'CBA03Apply.exe') $null 2
@@ -94,7 +99,23 @@ try {
 
     if ($OtherSetup) { Test-CrossChannel $OtherSetup $install $flags }
     Remove-Item -LiteralPath (Join-Path $install 'CBA03Apply.exe')
+    # Model the 1.1.x runtime. Only the unmodified, previously empty file may be removed.
+    Set-Content -LiteralPath (Join-Path $install 'runtime/studio-runtime.txt') -Value '07a5c222e4667398' -Encoding ascii -NoNewline
+    $legacyTests = (New-Item -ItemType Directory -Path (Join-Path $install 'runtime/Lib/site-packages/numpy/tests') -Force).FullName
+    [IO.File]::WriteAllText("$legacyTests/__init__.py", '')
+    [IO.File]::WriteAllText("$legacyTests/test_configtool.py", 'modified')
+    [IO.File]::WriteAllText("$legacyTests/local.py", 'user')
+    $legacyMetadata = Join-Path $install 'runtime/Lib/site-packages/robotmc-0.2.2.dist-info'
+    if (!(Test-Path -LiteralPath $legacyMetadata)) {
+        New-Item -ItemType Directory -Path "$legacyMetadata/licenses" -Force | Out-Null
+        [IO.File]::WriteAllText("$legacyMetadata/REQUESTED", '')
+    }
     Invoke-CheckedProcess $setup "$flags /DIR=""$install"""
+    if ((Test-Path -LiteralPath "$legacyTests/__init__.py") -or
+        [IO.File]::ReadAllText("$legacyTests/test_configtool.py") -cne 'modified' -or
+        [IO.File]::ReadAllText("$legacyTests/local.py") -cne 'user') {
+        throw 'Unexpected legacy runtime cleanup.'
+    }
     Test-Payload $install
 
     $portableFlags = "$flags /PORTABLE=1"
@@ -119,7 +140,8 @@ try {
         $renamedSetup = Join-Path $root.FullName "$stem.exe"
         Copy-Item -LiteralPath $OtherSetup -Destination $renamedSetup
         $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
-        Invoke-CheckedProcess $apply "$($parent.Id) ""$otherApp"" ""$renamedSetup""" 4
+        $otherHash = (Get-FileHash -LiteralPath $renamedSetup -Algorithm SHA256).Hash
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$otherApp"" ""$renamedSetup"" $otherHash" 4
     }
     Remove-Item -LiteralPath (Join-Path $portable 'CBA03Apply.exe')
     $apply = Join-Path $install 'CBA03Apply.exe'
@@ -127,8 +149,14 @@ try {
     $staged = Join-Path $root.FullName "$stem-update.exe"
     Copy-Item -LiteralPath $setup -Destination $staged
     $parent = Start-Process -FilePath $apply -WindowStyle Hidden -Wait -PassThru
+    $hash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    # Only the digest differs. Keep a valid same-channel version resource and an inert restart target.
+    $rejectedApp = Join-Path $root.FullName 'CBA03Studio.exe'
+    Copy-Item -LiteralPath $apply -Destination $rejectedApp
+    Invoke-CheckedProcess $apply "$($parent.Id) ""$rejectedApp"" ""$staged"" $('0' * 64)" 4
+    if (!(Test-Path -LiteralPath $staged)) { throw 'Installer with the wrong digest was consumed.' }
     try {
-        Invoke-CheckedProcess $apply "$($parent.Id) ""$app"" ""$staged"""
+        Invoke-CheckedProcess $apply "$($parent.Id) ""$app"" ""$staged"" $hash"
     } finally {
         Get-Process CBA03Studio -ErrorAction SilentlyContinue |
             Where-Object Path -eq $app | Stop-Process

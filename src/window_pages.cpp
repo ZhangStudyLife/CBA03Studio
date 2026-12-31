@@ -2,7 +2,6 @@
 #include "can_rates.h"
 #include "telemetry.h"
 #include "version.h"
-#include <numbers>
 
 namespace {
 QPushButton *button(QString text, QBoxLayout *box, const std::function<void()> &action) {
@@ -205,16 +204,28 @@ QWidget *Window::settingsPage() {
     auto u = new QVBoxLayout(updates);
     u->addWidget(new QLabel("CBA03 Studio   v" STUDIO_VERSION "   ·   Windows x64"));
     autoUpdate = new QCheckBox("自动检查并安装稳定版更新");
-    autoUpdate->setChecked(QSettings().value("updates/automatic", true).toBool());
+    autoUpdate->setChecked(!STUDIO_GS_USB && QSettings().value("updates/automatic", true).toBool());
     u->addWidget(autoUpdate);
+    if (STUDIO_GS_USB)
+        autoUpdate->hide();
     auto stateRow = new QHBoxLayout;
-    button("检查并更新", stateRow, [this] { updater.check(); });
-    updateStatus = new QLabel("电机连接期间会推迟安装。");
+    if (STUDIO_GS_USB)
+        button("查看 gs_usb 构建", stateRow, [] {
+            QDesktopServices::openUrl(QUrl("https://github.com/" STUDIO_REPOSITORY "/actions/workflows/windows.yml"));
+        });
+    else
+        button("检查并更新", stateRow, [this] { updater.check(); });
+    updateStatus =
+        new QLabel(STUDIO_GS_USB ? "gs_usb 实验版请从 Actions 下载同渠道安装包或便携版。" : "电机连接期间会推迟安装。");
     updateStatus->setWordWrap(true);
     stateRow->addWidget(updateStatus, 1);
     u->addLayout(stateRow);
     layout->addWidget(updates);
-    updater.report = [this](QString message) { updateStatus->setText(message); };
+    updater.report = [this](QString message) {
+        updateStatus->setText(message);
+        if (updater.pending() && !uiClock.isActive())
+            uiClock.start();
+    };
     connect(autoUpdate, &QCheckBox::toggled, this, [this](bool enabled) {
         QSettings().setValue("updates/automatic", enabled);
         if (enabled)
@@ -296,12 +307,16 @@ QWidget *Window::monitorPage() {
         bar->addWidget(key);
         auto box = new QComboBox;
         box->setAccessibleName(QString("曲线 %1 信号").arg(i + 1));
-        for (const auto &s : signalsList)
-            box->addItem(QString("%1 (%2)").arg(s.name, s.unit), s.key);
+        if (i == 0) {
+            for (const auto &s : signalsList)
+                box->addItem(QString("%1 (%2)").arg(s.name, s.unit), s.key);
+        } else {
+            box->setModel(signalBox[0]->model());
+        }
         signalBox[i] = box;
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
-        box->setCurrentIndex(i == 0 ? 0 : 2);
+        box->setCurrentIndex(defaultPlotSignals[i]);
         bar->addWidget(box);
         bar->addStretch();
         if (!i)
@@ -344,18 +359,27 @@ QWidget *Window::monitorPage() {
         grid->addWidget(lab, k, 0);
         grid->addWidget(box, k, 1);
     }
-    auto showMode = [this] {
-        int m = modeBox->currentIndex();
+    auto showMode = [this, previousMode = 0, mitVelocity = 0.0, csvVelocity = 0.0]() mutable {
+        // Both commands use "v", but MIT takes rad/s and CSV takes rpm.
+        auto velocity = fields["v"];
+        if (previousMode == 0)
+            mitVelocity = velocity->value();
+        if (previousMode == 2)
+            csvVelocity = velocity->value();
+        const int m = modeBox->currentIndex();
+        previousMode = m;
         QStringList keys;
         switch (m) {
         case 0:
             keys = {"p", "v", "kp", "kd", "tau"};
+            velocity->setValue(mitVelocity);
             break;
         case 1:
             keys = {"p", "rpm", "i"};
             break;
         case 2:
             keys = {"v", "i"};
+            velocity->setValue(csvVelocity);
             break;
         case 3:
             keys = {"tau"};
@@ -369,8 +393,12 @@ QWidget *Window::monitorPage() {
         }
         labels["p"]->setText(m == 1 ? "输出位置 (°)" : "输出位置 (rad)");
         labels["v"]->setText(m == 2 ? "输出速度 (rpm)" : "输出速度 (rad/s)");
-        if (current.contains("pos"))
-            fields["p"]->setValue(current["pos"].toDouble() * (m == 1 ? 180.0 / std::numbers::pi : 1));
+        if (m <= 1) {
+            positionInitialized = false;
+            copyPosition();
+            if (!positionInitialized)
+                fields["p"]->setValue(0);
+        }
     };
     mitRange = new QComboBox;
     mitRange->addItem("选择此固件构建的 MIT 位置量程", 0);
@@ -380,13 +408,9 @@ QWidget *Window::monitorPage() {
     form->addWidget(mitRange);
     connect(modeBox, &QComboBox::currentIndexChanged, this,
             [this] { mitRange->setVisible(modeBox->currentIndex() == 0 && unknownMitRange); });
-    connect(modeBox, &QComboBox::currentIndexChanged, this, showMode);
     showMode();
-    usePosition = button("使用当前位置", form, [this] {
-        if (current.contains("pos"))
-            fields["p"]->setValue(current["pos"].toDouble() *
-                                  (modeBox->currentIndex() == 1 ? 180.0 / std::numbers::pi : 1));
-    });
+    connect(modeBox, &QComboBox::currentIndexChanged, this, showMode);
+    usePosition = button("使用当前位置", form, [this] { copyPosition(); });
     form->addSpacing(10);
     start = button("使能并开始控制", form, [this] { motion(false); });
     start->setObjectName("primary");
@@ -406,26 +430,34 @@ QWidget *Window::parameterPage() {
     filter->setPlaceholderText("筛选端点名称");
     filter->setClearButtonEnabled(true);
     l->addWidget(filter);
-    table = new QTableWidget(0, 6);
-    table->setHorizontalHeaderLabels({"设备端点", "类型", "权限", "单位", "范围", "实机读值"});
+    table = new QTableView;
+    endpointModel = new EndpointModel(table);
+    auto filtered = new QSortFilterProxyModel(table);
+    filtered->setSourceModel(endpointModel);
+    filtered->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    table->setModel(filtered);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setAlternatingRowColors(true);
     table->setShowGrid(false);
-    for (int column = 1; column < 6; ++column)
+    // Measure the visible rows on readback, not the entire descriptor.
+    table->horizontalHeader()->setResizeContentsPrecision(0);
+    for (int column = 1; column < EndpointModel::ColumnCount; ++column)
         table->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     table->horizontalHeader()->setMinimumSectionSize(68);
     table->verticalHeader()->hide();
     l->addWidget(table, 1);
-    connect(filter, &QLineEdit::textChanged, this, [this](const QString &v) {
-        for (int i = 0; i < table->rowCount(); i++)
-            table->setRowHidden(i, !table->item(i, 0)->text().contains(v, Qt::CaseInsensitive));
+    connect(filter, &QLineEdit::textChanged, this, [this, filtered](const QString &v) {
+        const auto previous = selected();
+        filtered->setFilterFixedString(v);
+        if (selected() != previous)
+            table->setCurrentIndex({});
         refresh();
     });
-    connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
+    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         edit->clear();
         refresh();
     });
@@ -511,8 +543,7 @@ QWidget *Window::servicePage() {
                                                  {"清除故障", "action.clear_fault"},
                                                  {"保存到 Flash", "action.save"}};
     for (const auto &[title, path] : cmds) {
-        auto b = button(title, common, [this, path] { action(path); });
-        b->setProperty("endpoint", path);
+        endpointActions[path] = button(title, common, [this, path] { action(path); });
     }
     common->addStretch();
     auto maintenance = new QGroupBox("配置与固件");
@@ -520,35 +551,25 @@ QWidget *Window::servicePage() {
     l->addWidget(maintenance);
     backupBtn = button("备份配置", files, [this] {
         auto path = QFileDialog::getSaveFileName(this, "备份设备配置", "CBA03-config.json", "JSON (*.json)");
-        if (!path.isEmpty()) {
+        if (!path.isEmpty() && backupBtn->isEnabled()) {
             backupPath = path;
             send({{"op", "backup"}});
         }
     });
     flashBtn = button("应用固件升级", files, [this] { chooseFirmware(); });
+    flashBtn->setToolTip("适用于 CBA03 4.2.89。电机空闲、无故障并结束 CSV 记录，或连接 Bootloader 后可用。");
     files->addStretch();
+    firmwarePanel = new FirmwarePanel;
+    l->addWidget(firmwarePanel);
     auto advanced = disclosure(l, "高级维护与诊断");
     auto tools = new QHBoxLayout;
     advanced->addLayout(tools);
     restoreBtn = button("从备份恢复到 RAM", tools, [this] {
         auto path = QFileDialog::getOpenFileName(this, "打开配置备份", {}, "JSON (*.json)");
-        if (path.isEmpty())
-            return;
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) {
-            log(f.errorString());
-            return;
-        }
-        auto o = QJsonDocument::fromJson(f.readAll()).object();
-        if (o["format"] != "CBA03-config-1" || !o["values"].isObject()) {
-            log("不支持的备份格式");
-            return;
-        }
-        if (confirm("将备份逐项写入当前设备 RAM 并读回核对？中途失败时已写入的项保留。"))
-            send({{"op", "restore"}, {"values", o["values"]}});
+        if (!path.isEmpty() && restoreBtn->isEnabled())
+            restoreConfiguration(path);
     });
-    auto reboot = button("重启设备", tools, [this] { action("action.reboot"); });
-    reboot->setProperty("endpoint", "action.reboot");
+    endpointActions["action.reboot"] = button("重启设备", tools, [this] { action("action.reboot"); });
     auto rescue = button("连接 Bootloader", tools, [this] {
         if (worker.state() == QProcess::NotRunning)
             connectDevice(true);

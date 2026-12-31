@@ -3,40 +3,78 @@
 #include <cmath>
 #include <numbers>
 #include <thread>
+#include <utility>
 using namespace std::chrono_literals;
 namespace {
 QString version(quint32 v) { return QString("%1.%2.%3").arg(v >> 16).arg((v >> 8) & 255).arg(v & 255); }
 } // namespace
 
 void Session::setWatches(QJsonArray names) {
-    for (const auto &key : watches)
-        latest.remove(key);
-    watches.clear();
+    QMap<int, Watch> selected;
     names.append("telemetry.torque");
     for (auto v : names) {
         QString name = v.toString();
-        if (!name.startsWith("telemetry.") || !proto.endpoints.contains(name))
+        const auto ep = proto.endpoints.constFind(name);
+        if (!name.startsWith("telemetry.") || ep == proto.endpoints.cend() ||
+            !ep->value("access").toString().contains('r'))
             continue;
-        auto ep = proto.ep(name);
-        auto type = ep["type"].toString();
-        if (ep["access"].toString().contains('r') && type != "double" && !type.endsWith("64"))
-            watches.insert(ep["id"].toInt(), name);
+        const auto type = ep->value("type").toString();
+        const int width = endpointWidth(type);
+        if (width == 0 || width > 4)
+            continue;
+        const auto id = ep->value("id").toInt();
+        if (selected.contains(id))
+            continue;
+        const auto previous = watches.find(id);
+        if (previous != watches.end() && previous->name == name && previous->type == type) {
+            // Keep any reply already drained by the drive loop but not yet published to the CSV.
+            selected.insert(id, previous.value());
+            watches.erase(previous);
+        } else
+            selected.insert(id, {name, type, QByteArray(1, 0) + be16(id) + char(4) + be32(0)});
     }
+    for (const auto &removed : std::as_const(watches)) {
+        latest.remove(removed.name);
+        if (removed.name == "telemetry.torque")
+            latest.remove("torque");
+    }
+    watches = std::move(selected);
+}
+
+void Session::publishSample(Clock::time_point now) {
+    for (auto &watch : watches) {
+        if (!watch.fresh) {
+            latest.remove(watch.name);
+            if (watch.name == "telemetry.torque")
+                latest.remove("torque");
+        }
+        watch.fresh = false;
+    }
+    latest["axis"] = heartbeatFresh(now) ? axis : -1;
+    latest["stream"] = driving;
+    output("sample", latest);
 }
 
 void Session::observeQuery(const Frame &f) {
-    if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 10) & 255) != 254)
+    if (!f.ext || f.fd != proto.fd || (f.id & 3) != 0 || int((f.id >> 2) & 255) != proto.node ||
+        ((f.id >> 10) & 255) != 254)
         return;
     int type = (f.id >> 18) & 255;
-    if (type == 0x20 && (f.id & 3) == 0 && f.data.size() >= 4) {
+    if (type == 0x20 && f.data.size() >= 4) {
         int id = qFromBigEndian<quint16>(f.data.constData() + 1), size = quint8(f.data[3]);
-        auto key = watches.value(id);
-        if (!key.isEmpty() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
-            QString t = proto.ep(key)["type"].toString();
-            auto decoded = decodeValue(t, QByteArrayView(f.data).sliced(4, size));
-            latest[key] = t == "bool" ? double(decoded == "true") : decoded.toDouble();
-            if (key == "telemetry.torque")
-                latest["torque"] = latest[key];
+        auto watch = watches.find(id);
+        if (watch != watches.end() && size > 0 && size <= 4 && f.data.size() >= 4 + size) {
+            double value;
+            if (watch->type == "float" && size == 4)
+                value = std::bit_cast<float>(qFromLittleEndian<quint32>(f.data.constData() + 4));
+            else {
+                const auto decoded = decodeValue(watch->type, QByteArrayView(f.data).sliced(4, size));
+                value = watch->type == "bool" ? double(decoded == "true") : decoded.toDouble();
+            }
+            watch->fresh = true;
+            latest[watch->name] = value;
+            if (watch->name == "telemetry.torque")
+                latest["torque"] = value;
         }
         return;
     }
@@ -74,7 +112,7 @@ void Session::observeQuery(const Frame &f) {
     default:
         return;
     }
-    received[type] = Clock::now();
+    received[type - 0x41] = {f.receivedAt, true};
 }
 
 std::chrono::microseconds Session::pollInterval(int bitrate) const {
@@ -88,34 +126,34 @@ std::chrono::microseconds Session::pollInterval(int bitrate) const {
 
 void Session::poll() {
     static constexpr int types[] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x47};
+    static const QByteArray zeros(8, 0), faultQuery = QByteArray::fromHex("0500000000000000");
     bus.pump(!driving && !ownsMotor);
     auto now = Clock::now();
     for (int type : types) {
         if (ended || interruptWait)
             return;
-        QByteArray data(8, 0);
-        if (type == 0x45)
-            data[0] = 5;
-        proto.send(5, type, data);
+        proto.send(5, type, type == 0x45 ? faultQuery : zeros);
     }
-    for (auto it = watches.cbegin(); it != watches.cend(); ++it) {
+    for (const auto &watch : std::as_const(watches)) {
         if (ended || interruptWait)
             return;
-        proto.send(4, 0x20, QByteArray(1, 0) + be16(it.key()) + char(4) + be32(0), 0);
+        proto.send(4, 0x20, watch.request);
     }
     // Discovery and descriptor reads can take longer than the first telemetry timeout.
     if (pollStart == Clock::time_point{})
         pollStart = now;
-    if (now - pollStart > 2500ms) {
-        for (int key : types)
-            require(received.contains(key) && now - received[key] < 1800ms,
-                    QString("查询 0x%1 无新回包，请检查电机与总线").arg(key, 2, 16));
+    bool complete = true;
+    for (int type : types) {
+        const auto &reply = received[type - 0x41];
+        if (now - pollStart > 2500ms && (reply.receivedAt == Clock::time_point{} || now - reply.receivedAt >= 1800ms))
+            throw std::runtime_error(QString("查询 0x%1 无新回包，请检查电机与总线").arg(type, 2, 16).toStdString());
+        complete &= reply.fresh;
     }
-    if (std::all_of(std::begin(types), std::end(types), [&](int key) { return received.value(key) > publishedAt; })) {
-        publishedAt = now;
-        latest["axis"] = (now - heartbeat < 600ms) ? axis : -1;
-        latest["stream"] = driving;
-        output("sample", latest);
+    if (complete) {
+        // Fast replies can share a clock tick with publication of the preceding sample.
+        for (auto &reply : received)
+            reply.fresh = false;
+        publishSample(now);
     }
 }
 
@@ -124,8 +162,11 @@ QByteArray Session::legacyRequest(int op, QByteArray bytes, bool reply) {
     if (!reply)
         return {};
     return bus
-        .wait([&](const Frame &f) { return !f.ext && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8; },
-              700)
+        .wait(
+            [&](const Frame &f) {
+                return !f.ext && !f.fd && f.id == quint32((15 << 7) | proto.node) && f.data.size() == 8;
+            },
+            700)
         .data;
 }
 
@@ -149,11 +190,11 @@ void Session::legacyPoll() {
 }
 
 void Session::legacyCommand(const QJsonObject &c) {
-    int op = c["opcode"].toInt();
-    auto a = c["a"].toDouble(), b = c["b"].toDouble();
+    int op = c["opcode"].toInt(-1);
+    auto a = c["a"].toDouble(qQNaN()), b = c["b"].toDouble(qQNaN());
     auto le = [](double n) {
         QByteArray bytes(4, 0);
-        qToLittleEndian(std::bit_cast<quint32>(float(n)), bytes.data());
+        qToLittleEndian(floatBits(n), bytes.data());
         return bytes;
     };
     if (op == 1 || op == 2 || op == 3) {
@@ -161,7 +202,7 @@ void Session::legacyCommand(const QJsonObject &c) {
         return;
     }
     if (op == 4 || op == 5) {
-        require(a == int(a) && a >= 0 && a <= 26 && b == int(b) && b >= 0 && b <= 26, "变量编号须为 0–26 的整数");
+        require(a >= 0 && a <= 26 && a == int(a) && b >= 0 && b <= 26 && b == int(b), "变量编号须为 0–26 的整数");
         auto reply = legacyRequest(op, QByteArray(1, char(a)) + char(b), true);
         QStringList values;
         for (int i : {0, 4})
@@ -182,9 +223,14 @@ void Session::legacyCommand(const QJsonObject &c) {
     hex.remove(' ');
     require(QRegularExpression("^[0-9a-fA-F]{16}$").match(hex).hasMatch(), "MIT 帧需要 8 个十六进制字节");
     auto bytes = QByteArray::fromHex(hex.toLatin1());
-    if (bytes == QByteArray(7, char(0xff)) + char(0xfc))
+    const bool special = bytes.startsWith(QByteArray(7, char(0xff)));
+    if (special && quint8(bytes.back()) == 0xfc)
         ownsMotor = true;
     legacyRequest(0, bytes, false);
+    if (special && quint8(bytes.back()) == 0xfd)
+        ownsMotor = false;
+    if (special && quint8(bytes.back()) == 0xff)
+        ended = true;
 }
 
 void Session::sendTarget() {
@@ -200,21 +246,52 @@ void Session::sendTarget() {
     proto.send(2, mode + 0x80, bytes, 0, 1 << proto.node);
 }
 
+bool Session::isHeartbeat(const Frame &f) const {
+    return f.ext && f.fd == proto.fd && int((f.id >> 2) & 255) == proto.node && ((f.id >> 18) & 255) == 0x48 &&
+           f.data.size() >= 8;
+}
+
+bool Session::heartbeatFresh(Clock::time_point now) const {
+    return heartbeat != Clock::time_point{} && now - heartbeat <= 500ms;
+}
+
+bool Session::controlFeedbackValid(int selected) const {
+    // A delayed poll keeps its last value until the normal telemetry timeout. A non-finite reply is invalid now.
+    if ((selected == 0 || selected == 1) && !std::isfinite(latest.value("pos").toDouble(qQNaN())))
+        return false;
+    if ((selected == 0 || selected == 2) && !std::isfinite(latest.value("vel").toDouble(qQNaN())))
+        return false;
+    return true;
+}
+
+bool Session::driveHealthy(Clock::time_point now) const {
+    return now - lastDrive <= 300ms && heartbeatFresh(now) && axis == 8 && faultSummary == 0 &&
+           latest.value("fault").toInt(-1) == 0 && controlFeedbackValid(mode);
+}
+
+void Session::traceFrame(const Frame &f, const char *direction) {
+    if (!trace)
+        return;
+    auto time = QDateTime::currentMSecsSinceEpoch();
+    if (f.receivedAt != Clock::time_point{})
+        time -= std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - f.receivedAt).count();
+    output("frame", {{"dir", direction},
+                     {"id", QString::number(f.id, 16)},
+                     {"timeMs", time},
+                     {"data", QString::fromLatin1(f.data.toHex(' '))}});
+}
+
 Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFlag, const std::atomic_bool &cancelFlag,
                  Publish publish)
     : proto{.bus = b, .node = node, .fd = fd, .endpoints = {}, .limits = {}}, bus(b), ended(exitFlag),
       interruptWait(cancelFlag), output(std::move(publish)) {
-    bus.observeTx = [this](const Frame &f) {
-        if (trace)
-            output("frame", {{"dir", "TX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
-    };
+    bus.observeTx = [this](const Frame &f) { traceFrame(f, "TX"); };
     bus.observe = [this](const Frame &f) {
-        if (trace)
-            output("frame", {{"dir", "RX"}, {"id", QString::number(f.id, 16)}, {"data", QString(f.data.toHex(' '))}});
+        traceFrame(f, "RX");
         observeQuery(f);
-        if (!f.ext || int((f.id >> 2) & 255) != proto.node || ((f.id >> 18) & 255) != 0x48 || f.data.size() < 8)
+        if (!isHeartbeat(f))
             return;
-        heartbeat = Clock::now();
+        heartbeat = f.receivedAt;
         axis = quint8(f.data[1]) >> 4;
         faultSummary = quint8(f.data[0]) & 31;
     };
@@ -222,14 +299,12 @@ Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFl
 
 void Session::stop(bool emergency) {
     driving = false;
-    ownsMotor = false;
     target.clear();
-    if (legacy) {
+    if (legacy)
         legacyRequest(6, QByteArray(1, 2), false);
-        return;
-    }
-    if (!boot)
+    else if (!boot)
         proto.send(emergency ? 0 : 3, emergency ? 0xc0 : 0x63, QByteArray(8, 0), 0, emergency ? 255 : proto.node);
+    ownsMotor = false;
 }
 
 void Session::connectMotor(QByteArray b) {
@@ -239,10 +314,12 @@ void Session::connectMotor(QByteArray b) {
     }
     require(b.size() >= 8, "版本回包长度无效");
     proto.firmware = u32(QByteArrayView(b).sliced(4));
-    output("version", {{"hw", version(u32(b))}, {"fw", version(u32(QByteArrayView(b).sliced(4)))}});
+    // On FD, the manufacturer appends a 64-bit chip serial to the HW/FW pair.
+    deviceInfo = b.left(proto.fd && b.size() >= 16 ? 16 : 8);
+    output("version", {{"hw", version(u32(deviceInfo))}, {"fw", version(proto.firmware)}});
     proto.describe();
     proto.gear = proto.read("config.gr").toDouble();
-    require(proto.gear > 0, "减速比无效");
+    require(std::isfinite(proto.gear) && proto.gear > 0, "减速比无效");
     setWatches({});
     QJsonArray list;
     for (const auto &ep : proto.endpoints)
@@ -263,11 +340,12 @@ void Session::sample() {
     pair(0x44, "vbus", "ibus");
     pair(0x47, "power", "mechanical");
     auto e = proto.query(0x45, QByteArray(1, 5)).data;
-    require(e.size() >= 8, "故障回包无效");
+    require(e.size() >= 8 && e[0] == 5, "故障回包无效");
     latest["fault"] = int(u32(QByteArrayView(e).sliced(4)));
-    latest["axis"] = axis;
-    latest["stream"] = driving;
-    output("sample", latest);
+    publishSample(Clock::now());
+    require(!ended && !interruptWait, "操作已中断");
+    require(heartbeatFresh(Clock::now()), "未收到近期心跳，请检查心跳配置");
+    require(faultSummary == 0, "设备心跳报告故障");
 }
 
 void Session::start(int selected, const QJsonObject &values) {
@@ -277,10 +355,13 @@ void Session::start(int selected, const QJsonObject &values) {
     require(proto.limits["can_timeout"] >= 30, "连续控制需要已启用的设备超时保护（至少 30 ms）");
     sample();
     require(axis == 1 && latest["fault"].toInt() == 0, "请确认关节空闲且无故障");
+    require(controlFeedbackValid(selected), "控制模式所需的位置或速度反馈无效，未使能电机");
     group = values["group"].toBool();
     require(!group || (proto.node < 8 && selected < 4), "掩码广播支持节点 1–7 及 MIT、位置、速度、力矩模式");
     mode = selected;
     target = proto.control(mode, values);
+    activeMitRange = mode == 0 ? proto.mitPositionRange(values) : 0;
+    const auto enableAt = Clock::now();
     ownsMotor = true;
     proto.send(3, 0x62, QByteArray(8, 0));
     // Keep the firmware command watchdog fed with zero current until a new closed-loop heartbeat arrives.
@@ -291,17 +372,19 @@ void Session::start(int selected, const QJsonObject &values) {
         try {
             bus.wait(
                 [&](const Frame &f) {
-                    return f.ext && int((f.id >> 2) & 255) == proto.node && ((f.id >> 18) & 255) == 0x48 && axis == 8 &&
-                           faultSummary == 0;
+                    if (!isHeartbeat(f) || f.receivedAt < enableAt)
+                        return false;
+                    require(faultSummary == 0, "使能过程中设备报告故障");
+                    return axis == 8;
                 },
                 10);
             break;
         } catch (const CanTimeout &) {
         }
     }
-    require(!ended && !interruptWait, "使能已取消");
-    driving = true;
     lastDrive = Clock::now();
+    require(!ended && !interruptWait && driveHealthy(lastDrive), "使能已取消或设备反馈异常");
+    driving = true;
     sendTarget();
 }
 
@@ -316,6 +399,7 @@ void Session::runCommand(QJsonObject c) {
         stop(op == "estop");
         return;
     }
+    require(!ended && !interruptWait, "操作已中断");
     if (op == "watch") {
         setWatches(c["names"].toArray());
         return;
@@ -331,12 +415,14 @@ void Session::runCommand(QJsonObject c) {
     }
     require(!boot || op == "upgrade", "当前处于 Bootloader 模式");
     if (op == "start") {
-        start(c["mode"].toInt(), c["values"].toObject());
+        start(c["mode"].toInt(-1), c["values"].toObject());
         return;
     }
     if (op == "update") {
-        require(driving && c["mode"].toInt() == mode, "连续控制未运行或模式已改变");
-        target = proto.control(mode, c["values"].toObject());
+        require(driving && c["mode"].toInt(-1) == mode, "连续控制未运行或模式已改变");
+        const auto values = c["values"].toObject();
+        require(mode != 0 || proto.mitPositionRange(values) == activeMitRange, "更改 MIT 位置量程前请先停止连续控制");
+        target = proto.control(mode, values);
         return;
     }
     require(!driving, "请先停止连续控制");
@@ -345,8 +431,6 @@ void Session::runCommand(QJsonObject c) {
         output("value", {{"name", name}, {"value", result}});
         if (op == "write" && name == "config.can_id")
             output("node", {{"value", proto.node}});
-        if (op == "write" && name == "config.gr")
-            proto.gear = result.toDouble();
     } else if (op == "action") {
         if (name == "action.motor_mode")
             ownsMotor = true;
@@ -357,7 +441,7 @@ void Session::runCommand(QJsonObject c) {
         }
         if (name == "action.idle_mode")
             ownsMotor = false;
-        if (name.contains("bootloader") || name.contains("reboot") || name.contains("dfu"))
+        if (mayRestartDevice(name))
             ended = true;
     } else if (op == "backup" || op == "restore") {
         QJsonObject values = c["values"].toObject(), backup;
@@ -367,10 +451,13 @@ void Session::runCommand(QJsonObject c) {
                 auto ep = proto.ep(key);
                 require(key.startsWith("config.") && ep["access"] == "rw" && values[key].isString(),
                         "备份含不适用端点 " + key);
-                encodeValue(ep["type"].toString(), values[key].toString());
+                encodeEndpointWrite(key, ep, values[key].toString());
+                if (key == "config.can_id")
+                    checkedNodeId(values[key].toString());
             }
         }
-        for (auto i = proto.endpoints.begin(); i != proto.endpoints.end(); ++i) {
+        for (auto i = proto.endpoints.cbegin(); i != proto.endpoints.cend(); ++i) {
+            require(!ended && !interruptWait, "操作已中断");
             const auto &key = i.key();
             if (!key.startsWith("config.") || i.value()["access"] != "rw")
                 continue;
@@ -385,25 +472,35 @@ void Session::runCommand(QJsonObject c) {
         }
         if (op == "backup")
             output("backup", {{"values", backup}});
-        else {
-            if (values.contains("config.can_id")) {
-                proto.write("config.can_id", values["config.can_id"].toString());
-                output("node", {{"value", proto.node}});
-            }
-            proto.gear = proto.read("config.gr").toDouble();
+        else if (values.contains("config.can_id")) {
+            require(!ended && !interruptWait, "操作已中断");
+            proto.write("config.can_id", values["config.can_id"].toString());
+            output("node", {{"value", proto.node}});
         }
     } else if (op == "upgrade") {
-        auto image = firmwareImage(c["path"].toString());
+        const bool recovery = boot;
+        require(!c.contains("sha256") || c.value("sha256").toString().size() == 64, "固件 SHA-256 格式无效");
+        auto image = firmwareImage(c["path"].toString(), c.value("sha256").toString());
         if (!boot) {
+            require(deviceInfo.size() >= 8 && version(u32(deviceInfo)) == Cba03::hardware,
+                    "硬件版本与 CBA03 4.2.89 不符，已取消升级");
             sample();
             require(axis == 1 && latest["fault"].toInt() == 0, "升级前请停止电机");
+            if (!proto.query(0x46).data.startsWith(deviceInfo)) {
+                // The cached descriptor and ownership belonged to the previous device.
+                ownsMotor = false;
+                proto.endpoints.clear();
+                throw DeviceChanged{};
+            }
+            require(!ended && !interruptWait && heartbeatFresh(Clock::now()) && axis == 1 && faultSummary == 0,
+                    "设备状态已改变，未进入 Bootloader");
             proto.action("action.enter_bootloader_mode");
             std::this_thread::sleep_for(800ms);
         }
         boot = true;
         output("bootentered", {});
         bus.speed(500000, 0);
-        upgrade(bus, image, [this](QString s) { output("progress", {{"text", s}}); });
+        upgrade(bus, image, [this](QString s) { output("progress", {{"text", s}}); }, recovery);
         output("flashed", {});
         ended = true;
     } else

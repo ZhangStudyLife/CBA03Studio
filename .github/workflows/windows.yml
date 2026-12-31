@@ -9,14 +9,48 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality:
     name: C++ format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
       - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' | xargs -0 clang-format --dry-run --Werror
+      - run: shellcheck packaging/publish*.sh
+
+  firmware:
+    name: Compare CBA03 firmware with the upstream build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B tests/firmware_source_test.py
+      - uses: actions/checkout@v7
+        with:
+          repository: cyberbeast0829/robot_mc
+          ref: c29399ed598f2898c488222900a1a191c3523f20
+          path: build/robot_mc
+          persist-credentials: false
+      - name: Verify the reviewed source and compare application bytes with the same Arm GCC
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+          src=build/robot_mc
+          revision=$(git -C "$src" rev-parse HEAD)
+          git -C "$src" archive --prefix="robot_mc-$revision/" --format=zip --output=../upstream.zip HEAD
+          make -C "$src" check
+          make -C "$src" hosttest
+          make -C "$src" -j2 all
+          python3 -B tests/firmware_source_test.py build/upstream.zip "$src/build/robot_mc.bin"
 
   build:
     name: Windows build and analysis
@@ -57,20 +91,16 @@ jobs:
           architecture: x64
       - uses: ./.github/actions/ucrt64
         id: toolchain
+      - uses: ./.github/actions/dm-sdk
+        id: sdk
       - name: Build and test the factory backend
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          DM_ROOT: ${{ steps.sdk.outputs.path }}
           CBA03_BUILD_PYTHON: ${{ steps.automation-python.outputs.python-path }}
         run: |
-          $sdk = Join-Path $env:RUNNER_TEMP 'dm-device-sdk'
-          git init -q $sdk
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C $sdk fetch --depth=1 https://gitee.com/kit-miao/dm-device-sdk.git 8fb973a53f725800b3fcdbbd659b20ca005e452a
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C $sdk checkout -q --detach FETCH_HEAD
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./build.ps1 -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot $sdk -Dist (Join-Path $env:RUNNER_TEMP 'factory-runtime')
+          ./build.ps1 -Strict -QtBin (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -DmRoot $env:DM_ROOT -Dist (Join-Path $env:RUNNER_TEMP 'factory-runtime')
       - name: Build and test gs_usb
         shell: pwsh
         env:
@@ -117,12 +147,16 @@ jobs:
         with:
           python-version: '3.14'
       - name: Collect license notices and corresponding source
+        id: gsusb-sources
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
-          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
+          $sources = "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
+          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist dist --gsusb build/gsusb-cmake/_deps/gsusb_canfd-src --sources $sources
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "sha256=$((Get-FileHash -LiteralPath $sources -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         id: payload
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v') && vars.SIGNPATH_ENABLED == 'true'
@@ -200,12 +234,27 @@ jobs:
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.toolchain.outputs.location }}
+          DM_ROOT: ${{ steps.sdk.outputs.path }}
+          CBA03_REUSE_SOURCES_SHA256: ${{ steps.gsusb-sources.outputs.sha256 }}
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
           $dist = Join-Path $env:RUNNER_TEMP 'factory-runtime'
-          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist $dist --factory-sdk (Join-Path $env:RUNNER_TEMP 'dm-device-sdk') --sources "out/CBA03Studio-v$version-third-party-source.zip"
+          & "${{ steps.license-python.outputs.python-path }}" packaging/third_party.py --prefix (Join-Path $env:MSYS_ROOT 'ucrt64') --dist $dist --factory-sdk $env:DM_ROOT --sources "out/CBA03Studio-v$version-third-party-source.zip" --reuse-sources "out/CBA03Studio-gsusb-v$version-third-party-source.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./packaging/package.ps1 -Dist $dist -Iscc $env:CBA03_ISCC
+      - name: Record unpacked and installer sizes
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          '| Channel | Files | Deployed bytes | Installer bytes |' >> $env:GITHUB_STEP_SUMMARY
+          '| --- | ---: | ---: | ---: |' >> $env:GITHUB_STEP_SUMMARY
+          foreach ($channel in 'CBA03Studio', 'CBA03Studio-gsusb') {
+            $dir = if ($channel -eq 'CBA03Studio') { Join-Path $env:RUNNER_TEMP 'factory-runtime' } else { 'dist' }
+            $files = Get-ChildItem -LiteralPath $dir -File -Recurse -Force | Measure-Object -Property Length -Sum
+            $size = (Get-Item -LiteralPath "out/$channel-v$version-windows-x64.exe").Length
+            "| $channel | $($files.Count) | $($files.Sum) | $size |" >> $env:GITHUB_STEP_SUMMARY
+            Write-Output "$channel files=$($files.Count) deployed=$($files.Sum) installer=$size"
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: CBA03Studio-factory-installer
@@ -226,6 +275,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64
@@ -246,14 +297,16 @@ jobs:
   factory_release:
     name: Publish stable Studio release and OTA manifest
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [quality, smoke]
+    needs: [quality, firmware, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: release-${{ github.ref }}
+      group: studio-stable-release
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: CBA03Studio-factory-*
@@ -269,7 +322,7 @@ jobs:
   release:
     name: Prepare gs_usb prerelease draft
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v')
-    needs: [quality, smoke]
+    needs: [quality, firmware, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -277,6 +330,8 @@ jobs:
       group: release-${{ github.ref }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: CBA03Studio-windows-x64

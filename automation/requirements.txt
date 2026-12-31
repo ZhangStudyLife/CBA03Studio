@@ -17,6 +17,7 @@ msgpack==1.2.4
 numpy==2.5.5
 packaging==26.4
 parso==0.8.7
+# Packaging rebuilds _imagingmath with upstream fix f1d7ae1 for GHSA-rr9w-vmjp-9cg9.
 pillow==13.0.0
 prompt_toolkit==3.0.53
 psutil==7.2.2
@@ -27,7 +28,7 @@ pyserial==3.5
 python-can==4.6.1
 python-dateutil==4.0.0
 pyusb==1.3.1
-robotmc==0.2.2
+robotmc==0.6.0
 stack-data==0.6.3
 traitlets==5.16.1
 typing_extensions==4.16.0

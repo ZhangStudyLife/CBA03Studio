@@ -8,9 +8,10 @@
 inline std::optional<Frame> damiaoRx(const usb_rx_frame_t &raw) {
     if (raw.head.channel != 0 || raw.head.dir || raw.head.rtr)
         return {};
-    return Frame{raw.head.can_id,
-                 QByteArray(reinterpret_cast<const char *>(raw.payload), dmcan_utils_get_len_from_dlc(raw.head.dlc)),
-                 bool(raw.head.ext), bool(raw.head.canfd)};
+    // A Classic raw DLC of 9..15 still carries eight bytes. Only FD expands those codes.
+    const int size = raw.head.canfd ? dmcan_utils_get_len_from_dlc(raw.head.dlc) : std::min<int>(raw.head.dlc, 8);
+    return Frame{raw.head.can_id, QByteArray(reinterpret_cast<const char *>(raw.payload), size), bool(raw.head.ext),
+                 bool(raw.head.canfd)};
 }
 
 inline QByteArray damiaoPayload(const Frame &f) {

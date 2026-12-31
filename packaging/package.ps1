@@ -7,8 +7,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $version = (Get-Content -Raw (Join-Path $PSScriptRoot '../VERSION')).Trim()
 $distPath = (Resolve-Path -LiteralPath $Dist).Path
-$required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','Qt6Widgets.dll','platforms/qwindows.dll','libusb-1.0.dll')
-$required += @('runtime/python312.dll','runtime/python.exe','automation/cba03studio/__main__.py')
+$required = @('CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe','libusb-1.0.dll','qt.conf')
+$required += @('Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qico.dll','tls/qschannelbackend.dll')
+$required += @('runtime/python312.dll','runtime/python.exe','runtime/python312._pth','automation/cba03studio/__main__.py')
+$required += @('automation/cba03studio/firmware.py', 'automation/schema.json')
+$required += @('runtime/pillow-imagemath-source.zip', 'runtime/Lib/site-packages/PIL/_imagingmath.cp312-win_amd64.pyd')
 $releaseName = 'CBA03Studio'
 if ($GsUsb) {
     $releaseName = 'CBA03Studio-gsusb'
@@ -34,12 +37,22 @@ foreach ($name in 'CBA03Studio.exe','CBA03Link.exe','CBA03Apply.exe') {
 
 $outputPath = (New-Item -ItemType Directory -Force $Output).FullName
 $isccPath = (Get-Command $Iscc -CommandType Application).Source
-[string[]]$compilerOptions = if ($GsUsb) { @('/DGsUsb') } else { @('/Qp') }
-& $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss') |
-    Tee-Object -Variable compilerLog
-if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
-if ($GsUsb -and !($compilerLog -match '^Compiler engine version: .*\b6\.7\.4\b')) {
-    throw 'The package was not built by the Inno Setup 6.7.4 compiler engine.'
+$compilerOptions = @('/Q')
+if ($GsUsb) { $compilerOptions += '/DGsUsb' }
+# A dependency may return in a newer build. Never retire a file supplied by this installer.
+$inventory = Join-Path $outputPath "retired-$([guid]::NewGuid()).tmp"
+try {
+    $retired = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legacy.sha256')) {
+        if ($line -cnotmatch '^[a-f0-9]{64}  [A-Za-z0-9_][A-Za-z0-9_.\\-]*$' -or $line.Contains('..')) {
+            throw "Invalid legacy inventory entry: $line"
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $distPath $line.Substring(66)))) { $line }
+    }
+    [IO.File]::WriteAllLines($inventory, [string[]]@($retired))
+    & $isccPath "/DStudioVersion=$version" "/DDistPath=$distPath" "/DOutputPath=$outputPath" "/DLegacyList=$inventory" @compilerOptions (Join-Path $PSScriptRoot 'studio.iss')
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+} finally {
+    if (Test-Path -LiteralPath $inventory) { Remove-Item -LiteralPath $inventory }
 }
 $stem = "$releaseName-v$version-windows-x64"
 Get-Item -LiteralPath (Join-Path $outputPath "$stem.exe") | Select-Object -ExpandProperty FullName

@@ -1,5 +1,6 @@
 """Version 1 newline-delimited JSON requests and responses."""
 import json
+import math
 
 from . import Network
 
@@ -10,12 +11,21 @@ METHODS = {
     "restore": {"values": "object", "apply?": "boolean (default false)"},
 }
 
+MAX_REQUEST_CHARS = 256 * 1024
+
+
+def _number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Expected a finite JSON number")
+    return value
+
 
 def request(network, message, default_node=1):
     if not isinstance(message, dict):
         raise ValueError("Expected a JSON object")
     method = message.get("method")
-    if method not in METHODS:
+    if not isinstance(method, str) or method not in METHODS:
         raise ValueError("Unknown method: " + str(method))
     params = message.get("params", {})
     spec = METHODS[method]
@@ -44,10 +54,14 @@ def request(network, message, default_node=1):
 
 def serve(source, sink, *, node_id=1, **connection):
     with Network(**connection) as network:
-        for line in source:
+        while line := source.readline(MAX_REQUEST_CHARS + 1):
             response = {"id": None}
             try:
-                msg = json.loads(line)
+                if len(line) > MAX_REQUEST_CHARS and not line.endswith("\n"):
+                    while line and not line.endswith("\n"):
+                        line = source.readline(MAX_REQUEST_CHARS)
+                    raise ValueError("JSON request exceeds 256 Ki characters")
+                msg = json.loads(line, parse_float=_number, parse_constant=_number)
                 if isinstance(msg, dict):
                     response["id"] = msg.get("id")
                 response["result"] = request(network, msg, node_id)

@@ -3,6 +3,13 @@ set -euo pipefail
 
 version=$(tr -d '\r\n' < VERSION)
 [[ "$TAG" == "v$version" ]]
+# An older tag may finish building after a newer release. Never roll back the OTA channel.
+published=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
+    --json tagName --jq '.[] | .tagName | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))' | sort -V | tail -n1)
+if [[ -n "$published" ]] && printf '%s\n%s\n' "$TAG" "$published" | sort -V -C; then
+    echo "Refusing to replace $published with $TAG" >&2
+    exit 1
+fi
 cd out
 exe="CBA03Studio-$TAG-windows-x64.exe"
 source="CBA03Studio-$TAG-third-party-source.zip"

@@ -30,7 +30,6 @@ runs:
         install: >-
           mingw-w64-ucrt-x86_64-gcc
           mingw-w64-ucrt-x86_64-qt6-base
-          mingw-w64-ucrt-x86_64-qt6-svg
           mingw-w64-ucrt-x86_64-libusb
           mingw-w64-ucrt-x86_64-ninja
           mingw-w64-ucrt-x86_64-cmake

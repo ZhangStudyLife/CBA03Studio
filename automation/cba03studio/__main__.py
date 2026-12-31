@@ -1,5 +1,4 @@
 import argparse
-from importlib.metadata import version
 import json
 from pathlib import Path
 import runpy
@@ -8,6 +7,7 @@ import sys
 
 from rmc import cli
 from rmc.errors import EpError
+from rmc.version import __version__ as rmc_version
 
 from . import API_VERSION, bench
 from .api import METHODS, serve
@@ -15,7 +15,7 @@ from .transport import INSTALL
 
 SESSION = {
     "read": ["name"], "write": ["name", "value"], "action": ["name"], "watch": ["names"],
-    "trace": ["enabled"], "backup": [], "restore": ["values"], "upgrade": ["path"],
+    "trace": ["enabled"], "backup": [], "restore": ["values"], "upgrade": ["path", "sha256?"],
     "legacy": ["opcode", "a", "b", "hex"], "start": ["mode", "values"], "update": ["mode", "values"],
     "pulse": [], "stop": [], "estop": [], "quit": [],
 }
@@ -29,7 +29,16 @@ def parser():
                         "Python: run 'script FILE.py', or import cba03studio with runtime/python.exe.")
     root.epilog = None
     commands = next(action for action in root._actions if isinstance(action, argparse._SubParsersAction))
+    # Studio routes firmware writes through Link's image, board and bootloader checks.
+    # Do not expose a second OTA path that can skip verification or erase the configuration pages.
+    vendor_maintenance = {"flash", "recover", "factory-reset", "reset-config", "erase-config"}
+    for name in vendor_maintenance:
+        commands.choices.pop(name)
+    commands._choices_actions[:] = [a for a in commands._choices_actions if a.dest not in vendor_maintenance]
     commands.add_parser("schema", help="Print the versioned CLI and JSONL API contract (offline)")
+    firmware = commands.add_parser("firmware", help="Check official CBA03 source or build a local BIN without CAN")
+    firmware.add_argument("--build", metavar="COMMIT", help="Full commit from a previous check")
+    firmware.add_argument("--output", type=Path, help="New .bin file for the locally built application")
     common = argparse.ArgumentParser(add_help=False)
     cli._add_connection_args(common, suppress=True)
     commands.add_parser("api", parents=[common], help="Persistent multi-node CAN JSONL requests on stdin/stdout")
@@ -37,7 +46,7 @@ def parser():
     script.add_argument("file")
     script.add_argument("args", nargs=argparse.REMAINDER)
     session = commands.add_parser("session", help="Native Studio JSONL session: telemetry, legacy, control and OTA")
-    session.add_argument("--can-id", type=int, default=1)
+    session.add_argument("--can-id", type=int, default=argparse.SUPPRESS)
     session.add_argument("--rate", type=int, default=1000000, help="Classic bitrate or FD data bitrate")
     session.add_argument("--mode", choices=("auto-app", "auto-legacy", "boot", "scan"), default="auto-app")
     commands.choices["bench"].add_argument("--json", action="store_true", help="Write the measured report as JSON")
@@ -70,7 +79,7 @@ def schema(commands):
             entry["default"] = arg.default
         return entry
     return {"api_version": API_VERSION, "studio_version": (INSTALL / "automation/version.txt").read_text().strip(),
-            "rmc_version": version("robotmc"), "default_can": {"interface": "studio", "channel": "0",
+            "rmc_version": rmc_version, "default_can": {"interface": "studio", "channel": "0",
             "bitrate": 1000000, "can_id": 1}, "commands": {
                 name: [describe(a) for a in sub._actions if a.dest != "help"] for name, sub in commands.choices.items()},
             "api": {"encoding": "UTF-8 JSON Lines", "methods": METHODS,
@@ -85,7 +94,7 @@ def schema(commands):
 def main(argv):
     root, commands = parser()
     if argv in (["--version"], ["version"]):
-        print("CBA03 Studio", (INSTALL / "automation/version.txt").read_text().strip(), "| robotmc", version("robotmc"))
+        print("CBA03 Studio", (INSTALL / "automation/version.txt").read_text().strip(), "| robotmc", rmc_version)
         return 0
     args = root.parse_args(argv)
     if args.cmd == "help":
@@ -95,6 +104,10 @@ def main(argv):
         root.error("CAN node must be from 1 to 127")
     if args.cmd == "schema":
         print(json.dumps(schema(commands), ensure_ascii=False))
+        return 0
+    if args.cmd == "firmware":
+        from .firmware import run
+        print(json.dumps(run(args.build, args.output), ensure_ascii=False))
         return 0
     if args.cmd == "script":
         path = Path(args.file).resolve()
@@ -108,7 +121,13 @@ def main(argv):
         fd = args.rate > 1000000
         rate = 500000 if args.mode == "boot" else 1000000 if fd else args.rate
         data = args.rate if fd and args.mode != "boot" else 0
-        return subprocess.call([str(INSTALL / "CBA03Link.exe"), str(args.can_id), str(rate), str(data), args.mode])
+        if (getattr(args, "interface", "studio") != "studio" or getattr(args, "channel", "0") != "0"
+                or getattr(args, "usb", False) or getattr(args, "port", None)):
+            root.error("session uses the Studio adapter on channel 0")
+        if any(hasattr(args, key) for key in ("bitrate", "fd", "data_bitrate", "protocol", "master_id")):
+            root.error("session uses --mode and --rate for protocol and CAN rate")
+        return subprocess.call([str(INSTALL / "CBA03Link.exe"), str(getattr(args, "can_id", 1)),
+                                str(rate), str(data), args.mode])
     defaults = []
     if not getattr(args, "interface", None):
         defaults = ["--interface", "studio"]
@@ -123,6 +142,8 @@ def main(argv):
         if args.cmd == "api":
             serve(sys.stdin, sys.stdout, **kwargs)
         else:
+            if kwargs.pop("protocol") != "cyberbeast":
+                root.error("bench requires the CyberBeast protocol")
             options = {name: getattr(args, name) for name in ("enable", "profile", "amplitude", "period", "duration",
                        "rate", "mode", "kp", "kd", "input_mode", "can_timeout", "save", "position_range")}
             result = bench(**kwargs, **options)
@@ -136,6 +157,6 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:
         sys.exit(130)
-    except (ValueError, OSError, EpError) as exc:
+    except (ValueError, OSError, EpError, subprocess.TimeoutExpired) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(2)

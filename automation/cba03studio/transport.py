@@ -1,4 +1,5 @@
 """python-can transport using the adapter shipped with this Studio edition."""
+from collections import deque
 import json
 from pathlib import Path
 from queue import Empty, Queue
@@ -9,6 +10,8 @@ import time
 import can
 
 INSTALL = Path(__file__).resolve().parents[2]
+# A full 64 KiB descriptor fits in 10,923 Classic CAN fragments.
+RX_QUEUE_LIMIT = 16384
 
 
 class StudioBus(can.BusABC):
@@ -18,7 +21,9 @@ class StudioBus(can.BusABC):
         super().__init__(channel=channel, **options)
         self.channel_info = "CBA03 Studio / CAN0"
         self._can_protocol = can.CanProtocol.CAN_FD if fd else can.CanProtocol.CAN_20
-        self._rx = Queue(maxsize=32768)
+        self._rx = deque()
+        self._rx_ready = threading.Condition()
+        self._overrun = False
         self._responses = Queue()
         self._tx_lock = threading.Lock()
         self._failure = None
@@ -42,52 +47,66 @@ class StudioBus(can.BusABC):
         if event != expected:
             raise can.CanOperationError(self._failure or "Adapter closed")
 
+    def _fail(self, reason):
+        with self._rx_ready:
+            self._failure = self._failure or reason
+            self._rx.clear()
+            self._rx_ready.notify_all()
+
     def _read(self):
         try:
             for line in self._child.stdout:
                 msg = json.loads(line)
                 if msg["event"] == "rx":
-                    frame = can.Message(timestamp=time.time(), arbitration_id=msg["id"],
-                                        is_extended_id=msg["ext"], is_fd=msg["fd"],
-                                        bitrate_switch=msg["fd"], data=bytes.fromhex(msg["hex"]))
-                    self._rx.put_nowait(frame)
+                    with self._rx_ready:
+                        if self._overrun:
+                            continue
+                        if len(self._rx) >= RX_QUEUE_LIMIT:
+                            # Never let a partial transaction look successful, or lose the TX reader.
+                            self._rx.clear()
+                            self._overrun = True
+                        else:
+                            self._rx.append((time.time(), msg["id"], msg["ext"], msg["fd"], bytes.fromhex(msg["hex"])))
+                        self._rx_ready.notify()
                 elif msg["event"] == "error":
                     raise can.CanOperationError(msg["text"])
-                else:
+                elif msg["event"] in ("ready", "sent"):
                     self._responses.put(msg["event"])
-            self._failure = "Adapter closed"
+                else:
+                    raise can.CanOperationError("Unknown adapter event")
+            self._fail("Adapter closed")
         except Exception as exc:
-            self._failure = str(exc) or type(exc).__name__
+            self._fail(str(exc) or type(exc).__name__)
         finally:
             self._responses.put("closed")
-            if not self._rx.full():
-                self._rx.put_nowait(None)
 
     def send(self, msg, timeout=None):
         if msg.is_remote_frame or msg.is_error_frame:
             raise can.CanOperationError("Studio accepts CAN data frames only")
         with self._tx_lock:
-            if self._failure:
-                raise can.CanOperationError(self._failure)
+            if self._failure or self._is_shutdown:
+                raise can.CanOperationError(self._failure or "Adapter closed")
             packet = dict(id=msg.arbitration_id, ext=msg.is_extended_id, fd=msg.is_fd, hex=msg.data.hex())
-            self._child.stdin.write(json.dumps(packet) + "\n")
-            self._child.stdin.flush()
             try:
+                self._child.stdin.write(json.dumps(packet, separators=(",", ":")) + "\n")
+                self._child.stdin.flush()
                 self._response("sent", timeout)
-            except can.CanOperationError as exc:
-                self._failure = str(exc)
-                raise
+            except (OSError, ValueError, can.CanOperationError) as exc:
+                self._fail(str(exc) or "Adapter closed")
+                raise can.CanOperationError(self._failure) from exc
 
     def _recv_internal(self, timeout):
-        if self._failure:
-            raise can.CanOperationError(self._failure)
-        try:
-            frame = self._rx.get(timeout=timeout)
-        except Empty:
-            return None, False
-        if frame is None:
-            raise can.CanOperationError(self._failure)
-        return frame, False
+        with self._rx_ready:
+            if not self._rx_ready.wait_for(lambda: self._failure or self._overrun or self._rx, timeout):
+                return None, False
+            if self._failure:
+                raise can.CanOperationError(self._failure)
+            if self._overrun:
+                self._overrun = False
+                raise can.CanOperationError("CAN receive queue overflow; pending frames discarded")
+            timestamp, can_id, extended, fd, data = self._rx.popleft()
+        return can.Message(timestamp=timestamp, arbitration_id=can_id, is_extended_id=extended,
+                           is_fd=fd, bitrate_switch=fd, data=data), False
 
     def shutdown(self):
         if self._is_shutdown:

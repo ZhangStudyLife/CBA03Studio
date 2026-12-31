@@ -3,10 +3,10 @@ from contextlib import ExitStack
 import math
 import time
 
-from rmc.cli import _bench_ranges, _bench_wait_mode
+from rmc.cli import _bench_wait_mode
 from rmc.device import Device
 from rmc.errors import EpError
-from rmc.realtime import CyberBeastMaster, ServoLoop, open_bus
+from rmc.realtime import CyberBeastMaster, MitRanges, ServoLoop, open_bus
 from rmc.transport.can import CanLink, guess_can_channel
 
 
@@ -31,12 +31,47 @@ def bench(*, node_id=1, interface="studio", channel=None, bitrate=1000000, fd=Fa
                        node_id=node_id, master_id=master_id, timeout=timeout, bus=master.view_for(node_id))
         dev = Device(link=link)
         dev.fetch_descriptor()
-        limits = _bench_ranges(dev)
+        # The upstream diagnostic helper substitutes nominal ranges on read failures.
+        # These values drive the actual command encoder, so read them directly.
+        limits = {name: float(dev.read("config." + name)) for name in ("p_max", "v_max", "i_max", "gr")}
         info = dev.info()
         initial = float(dev.read("telemetry.position"))
         report = dict(node=node_id, device=info, initial_position_rad=initial, initial_mode=dev.read("telemetry.mode"),
                       enabled=enable, profile=profile, control_mode=mode, requested_rate_hz=rate,
-                      limits={name: limits[name] for name in ("p_max", "v_max", "i_max", "gr")})
+                      limits=limits)
+        if enable:
+            if (not math.isfinite(initial) or not all(math.isfinite(v) for v in limits.values())
+                    or min(limits["v_max"], limits["i_max"], limits["gr"]) <= 0 or limits["p_max"] < 0):
+                raise ValueError("Invalid measured position or drive limits")
+            if not dev.read("config.pre_calibrated"):
+                raise EpError("Motor is not calibrated")
+            if report["initial_mode"] != 0 or dev.read("telemetry.fault") != 0:
+                raise EpError("Stop the motor and resolve faults before running bench")
+            watchdog = float(dev.read("config.can_timeout") if can_timeout is None else can_timeout)
+            if not math.isfinite(watchdog) or watchdog < 30 or 1000 / rate >= min(watchdog, 500):
+                raise ValueError("Bench requires an active CAN watchdog and a shorter command interval")
+            # The MIT frame and the 8-byte control response both use the position scale.
+            scale = limits["p_max"] or position_range
+            if not scale:
+                raise ValueError("config.p_max has no explicit scale; specify --position-range 1 or 12.5")
+            ranges = MitRanges(pos_max=scale, vel_max=limits["v_max"], cur_max=limits["i_max"] * limits["gr"])
+            if mode == "mit":
+                kp_max = float(dev.read("config.kp_max"))
+                kd_max = float(dev.read("config.kd_max"))
+                tau = float(dev.read("config.mit_tau_max")) if "config.mit_tau_max" in dev.by_name else 0
+                if not tau:
+                    tau = limits["i_max"] * float(dev.read("config.kt")) * limits["gr"]
+                if (not all(math.isfinite(v) and v >= 0 for v in (kp_max, kd_max, tau))
+                        or tau <= 0 or kp > kp_max or kd > kd_max):
+                    raise ValueError("Invalid MIT torque or gain limits")
+                ranges.kp_max, ranges.kd_max, ranges.tau_max = kp_max or 1., kd_max or 1., tau
+            excursion = 0 if profile == "hold" else amplitude
+
+            def check_position(position):
+                if not math.isfinite(position) or abs(position) + excursion > scale:
+                    raise ValueError("Requested target or feedback exceeds position range")
+
+            check_position(initial)
         for name, value in (("config.input_mode", input_mode), ("config.can_timeout", can_timeout)):
             if value is not None:
                 if dev.write(name, value, verify=True) != value:
@@ -49,27 +84,13 @@ def bench(*, node_id=1, interface="studio", channel=None, bitrate=1000000, fd=Fa
                     raise EpError("Device did not confirm saving the configuration")
         if not enable:
             return report
-        # Both the MIT command and the 8-byte control feedback use the firmware's position scale.
-        if limits["p_max"] <= 0:
-            if position_range is None:
-                raise ValueError("config.p_max has no explicit scale; specify --position-range 1 or 12.5")
-            limits["ranges"].pos_max = position_range
-        # RMC substitutes nominal limits for missing endpoints when inspecting older firmware.
-        # Before motion require the measured current, velocity and gear settings.
-        measured = [float(dev.read("config." + key)) for key in ("i_max", "v_max", "gr")]
-        if not math.isfinite(initial) or not all(math.isfinite(v) and v > 0 for v in measured):
-            raise ValueError("Invalid measured position or drive limits")
-        if measured != [limits[k] for k in ("i_max", "v_max", "gr")]:
+        if any(float(dev.read("config." + key)) != value for key, value in limits.items()):
             raise ValueError("Drive limits changed during bench setup")
-        excursion = 0 if profile == "hold" else amplitude
-        if mode == "mit" and (abs(initial) + excursion > limits["ranges"].pos_max
-                               or kp > limits["ranges"].kp_max or kd > limits["ranges"].kd_max):
-            raise ValueError("Requested target or gains exceed the MIT encoding range")
-        master.set_ranges(limits["ranges"])
+        if (dev.read("telemetry.mode") != 0 or dev.read("telemetry.fault") != 0
+                or float(dev.read("config.can_timeout")) != watchdog):
+            raise EpError("Motor state or watchdog changed during bench setup")
+        master.set_ranges(ranges)
         master.gear_ratio = limits["gr"]
-        dev.call("action.clear_fault")
-        if not _bench_wait_mode(dev, 0):
-            raise EpError("Motor did not return to idle")
 
         def idle():
             dev.call("action.idle_mode")
@@ -81,18 +102,17 @@ def bench(*, node_id=1, interface="studio", channel=None, bitrate=1000000, fd=Fa
         if not _bench_wait_mode(dev, 2):
             raise EpError("Motor did not enter control mode")
         initial = float(dev.read("telemetry.position"))
-        if not math.isfinite(initial):
-            raise EpError("Invalid position feedback")
+        check_position(initial)
         loop = ServoLoop(master, {"joint": node_id}, rate=rate, mode=mode, gear_ratio=limits["gr"],
-                         i_max=limits["i_max"], ranges=limits["ranges"], vel_limit=limits["v_max"], fd=fd)
+                         i_max=limits["i_max"], ranges=ranges, vel_limit=limits["v_max"], fd=fd)
         loop.seed("joint", initial)
         loop.set_gains(kp=kp, kd=kd)
         loop.set_target("joint", initial)
         stack.callback(loop.stop)
+        stamp = (master.state(node_id) or {}).get("last_control_ts")
         loop.start()
         start = time.monotonic()
         last_feedback = start
-        stamp = None
         count = 0
         total = squared = peak = 0.
         target = initial
@@ -100,7 +120,8 @@ def bench(*, node_id=1, interface="studio", channel=None, bitrate=1000000, fd=Fa
             elapsed = time.monotonic() - start
             state = master.state(node_id) or {}
             feedback = state.get("rsp", {})
-            if feedback.get("err") or state.get("fault_alert") or loop.stats()["errors"]:
+            if (feedback.get("err") or state.get("fault_alert") or state.get("hb", {}).get("err_flags")
+                    or loop.stats()["errors"]):
                 raise EpError("Drive fault or control transmission failed")
             current_stamp = state.get("last_control_ts")
             if current_stamp is not None and current_stamp != stamp:
@@ -124,7 +145,7 @@ def bench(*, node_id=1, interface="studio", channel=None, bitrate=1000000, fd=Fa
                 offset = amplitude if elapsed % period < period / 2 else -amplitude
             target = initial + offset
             loop.set_target("joint", target)
-            time.sleep(min(.02, duration - elapsed))
+            time.sleep(min(.02, 1 / rate, duration - elapsed))
         loop.stop()
         if not count:
             raise EpError("No tracking samples received")

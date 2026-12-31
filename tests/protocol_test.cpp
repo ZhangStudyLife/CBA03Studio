@@ -20,6 +20,15 @@ class SimulatedBus final : public Channel {
     void flush() override { replies.clear(); }
 };
 
+void expectRejected(const std::function<void()> &request, const char *reason) {
+    try {
+        request();
+    } catch (const std::runtime_error &) {
+        return;
+    }
+    throw std::runtime_error(reason);
+}
+
 void controlTest() {
     SimulatedBus bus;
     Protocol protocol{bus, 1, 0, false};
@@ -29,6 +38,9 @@ void controlTest() {
     QJsonObject target = {{"p", 1}, {"v", 0}, {"kp", 0}, {"kd", 0}, {"tau", 0}, {"rpm", 20}, {"i", 2}};
     require(protocol.control(0, target).toHex() == "ffff800000000800", "1.0.5 MIT 位置量程错误");
     protocol.firmware = 0x010007;
+    expectRejected([&] { protocol.control(0, target); }, "ambiguous firmware silently chose an MIT scale");
+    target["mitRange"] = 1.0;
+    require(protocol.control(0, target).toHex() == "ffff800000000800", "older 1.0.7 MIT scale");
     target["p"] = 12.5;
     target["mitRange"] = 12.5;
     require(protocol.control(0, target).toHex() == "ffff800000000800", "新版 MIT 位置量程错误");
@@ -42,6 +54,50 @@ void controlTest() {
     require(protocol.control(3, target) == floating(1), "输出轴力矩换算错误");
     target["amps"] = -2;
     require(protocol.control(4, target) == floating(-2), "电流编码错误");
+    target["p"] = 1e100;
+    expectRejected([&] { protocol.control(1, target); }, "CSP accepted a position outside float32");
+    target["v"] = "bad";
+    expectRejected([&] { protocol.control(2, target); }, "CSV treated invalid velocity as zero");
+    expectRejected([&] { protocol.control(4, {}); }, "missing current became zero");
+}
+
+void measuredLimitsTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.firmware = 0x010106;
+    QMap<int, QByteArray> values;
+    auto parameter = [&](QString name, QString value) {
+        int id = values.size() + 1;
+        protocol.endpoints["config." + name] = {{"id", id}, {"type", "float"}, {"access", "r"}};
+        values[id] = encodeValue("float", value);
+    };
+    parameter("gr", "9");
+    parameter("kt", "0.125");
+    parameter("i_max", "4");
+    parameter("v_max", "65");
+    parameter("p_max", "0");
+    parameter("kp_max", "0");
+    parameter("kd_max", "0");
+    parameter("can_timeout", "100");
+    bus.onSend = [&](const Frame &f) {
+        const int endpoint = qFromBigEndian<quint16>(f.data.constData() + 1);
+        const auto id = (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + values.value(endpoint)});
+    };
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 4.5, "missing torque endpoint did not use i_max * kt * gr");
+    parameter("mit_tau_max", "5");
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 5, "explicit MIT full scale ignored");
+    QJsonObject target{{"p", 12.5}, {"mitRange", 12.5}, {"v", 65}, {"kp", 0}, {"kd", 0}, {"tau", 5}};
+    require(protocol.control(0, target).toHex() == "fffffff000000fff", "zero gains or explicit torque scale");
+    target["kp"] = 0.1;
+    expectRejected([&] { protocol.control(0, target); }, "nonzero gain despite a zero configured maximum");
+    values[9] = encodeValue("float", "0");
+    protocol.loadLimits();
+    require(protocol.limits["tau"] == 4.5, "zero MIT full scale did not use i_max * kt * gr");
+    values[9] = QByteArray::fromHex("0000807f");
+    expectRejected([&] { protocol.loadLimits(); }, "non-finite measured scale accepted");
 }
 
 void endpointTest() {
@@ -57,10 +113,59 @@ void endpointTest() {
         if (++sends == 1)
             return;
         auto id = (4u << 26) | (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, QByteArray::fromHex("0000420400000000")}); // Another endpoint, same sequence.
         bus.replies.push_back({id, f.data.left(4) + value.mid(offset, 4)});
     };
     require(protocol.read(name) == "18364758544493064720" && sends == 3, "经典 CAN 64 位分段与读超时重试错误");
     require(encodeValue("int16", "-257").toHex() == "fffe", "有符号小端值错误");
+}
+
+void writeVerificationTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 0, false};
+    protocol.endpoints["config.gr"] = {{"id", 1}, {"type", "float"}, {"access", "rw"}};
+    protocol.endpoints["config.can_id"] = {{"id", 2}, {"type", "int32"}, {"access", "rw"}};
+    protocol.endpoints["command.test"] = {{"id", 3}, {"type", "float"}, {"access", "w"}};
+    int writes = 0, reads = 0;
+    bus.onSend = [&](const Frame &f) {
+        if (((f.id >> 18) & 255) == 0x21) {
+            ++writes;
+            return; // Some firmware revisions apply the write but do not provide a valid ACK.
+        }
+        ++reads;
+        const auto id = (0x20u << 18) | (254u << 10) | (1u << 2) | (f.id & 3);
+        bus.replies.push_back({id, f.data.left(4) + encodeValue("float", "9")});
+    };
+    for (auto value : {"0", "-1"})
+        expectRejected([&] { protocol.write("config.gr", value); }, "non-positive gear reached device");
+    const QJsonObject current{{"id", 5}, {"access", "rw"}, {"type", "float"}, {"min", 0.001}, {"max", 0.012}};
+    protocol.endpoints["config.test"] = current;
+    for (auto value : {"0.0009", "0.0121"})
+        expectRejected([&] { protocol.write("config.test", value); }, "out-of-range parameter reached device");
+    for (auto value : {"0.001", "0.012"}) {
+        const auto original = encodeValue("float", value);
+        require(encodeEndpointWrite("config.test", current, decodeValue("float", original)) == original,
+                "float32 boundary did not round trip");
+    }
+    require(!writes && !reads, "invalid write sent CAN frames");
+    require(protocol.write("config.gr", "9") == "9" && protocol.gear == 9 && writes == 1 && reads == 1,
+            "readback did not verify an unacknowledged write");
+    expectRejected([&] { protocol.write("config.gr", "8"); }, "unverified value accepted");
+    expectRejected([&] { protocol.write("command.test", "1"); }, "write-only endpoint accepted without ACK");
+    expectRejected([&] { protocol.write("config.can_id", "2"); }, "unconfirmed node change accepted");
+    require(protocol.node == 1 && writes == 4 && reads == 2, "retried a write or verified the wrong node");
+}
+
+void queryTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 1, 3, false};
+    bus.onSend = [&](const Frame &f) {
+        const auto id = (5u << 26) | (0x45u << 18) | (254u << 10) | (1u << 2);
+        bus.replies.push_back({id, QByteArray::fromHex("0500000000000000")}); // Earlier poll.
+        bus.replies.push_back({id | (f.id & 3), QByteArray::fromHex("0500000000000001"), true, true});
+        bus.replies.push_back({id | (f.id & 3), QByteArray::fromHex("0500000000000002")});
+    };
+    require(protocol.query(0x45, QByteArray(1, 5)).data.back() == 2, "stale or wrong-format fault reply");
 }
 
 void narrowNodeTest() {
@@ -76,31 +181,72 @@ void narrowNodeTest() {
             "node ID readback with 8-bit descriptor");
 }
 
+const QJsonObject nodeEndpoint{{"id", 1}, {"name", "config.can_id"}, {"type", "int32"}, {"access", "rw"}};
+constexpr quint32 descriptorReply = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+
+void descriptorHeader(SimulatedBus &bus, const QByteArray &json, bool changed = false) {
+    QByteArray meta(8, 0);
+    qToLittleEndian(quint32(json.size()), meta.data() + 2);
+    qToLittleEndian(quint16(descriptorCrc(json) + changed), meta.data() + 6);
+    bus.replies.push_back({descriptorReply, meta});
+}
+
+void descriptorChunk(SimulatedBus &bus, const QByteArray &json, int offset) {
+    QByteArray header(2, 0);
+    qToLittleEndian(quint16(offset), header.data());
+    bus.replies.push_back({descriptorReply, header + json.mid(offset, 6).leftJustified(6, 0)});
+}
+
+void descriptorValidationTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 2, 0, false};
+    QJsonObject extra{{"id", 2}, {"name", "config.gr"}, {"type", "float"}, {"access", "rw"}};
+    bool corrupt = false;
+    bus.onSend = [&](const Frame &) {
+        const auto json = QJsonDocument(QJsonArray{nodeEndpoint, extra}).toJson(QJsonDocument::Compact);
+        descriptorHeader(bus, json, corrupt);
+        for (int i = 0; i < json.size(); i += 6)
+            descriptorChunk(bus, json, i);
+    };
+    protocol.describe();
+    require(protocol.endpoints.size() == 2, "valid endpoint table rejected");
+    for (const auto &change : {QJsonObject{{"id", 1}}, QJsonObject{{"name", "config.can_id"}}, QJsonObject{{"id", 0}},
+                               QJsonObject{{"id", 65537}}, QJsonObject{{"id", 1.5}}, QJsonObject{{"name", ""}},
+                               QJsonObject{{"access", "wrong"}}, QJsonObject{{"type", "function"}}}) {
+        const auto key = change.constBegin().key();
+        const auto original = extra.value(key);
+        extra[key] = change.value(key);
+        expectRejected([&] { protocol.describe(); }, "unsafe endpoint mapping accepted");
+        require(protocol.endpoints.isEmpty(), "failed refresh retained stale endpoint addresses");
+        extra[key] = original;
+    }
+    corrupt = true;
+    expectRejected([&] { protocol.describe(); }, "incorrect descriptor CRC accepted");
+    corrupt = false;
+    extra["type"] = "custom32";
+    protocol.describe();
+    int sent = 0;
+    bus.onSend = [&](const Frame &) { ++sent; };
+    expectRejected([&] { protocol.write("config.gr", "1"); }, "unknown type treated as integer");
+    require(sent == 0, "unknown endpoint type reached the bus");
+}
+
 void descriptorResumeTest(bool changed) {
     SimulatedBus bus;
     Protocol protocol{bus, 2, 0, false};
-    const QByteArray json = R"([{"id":1,"name":"config.can_id"}])";
-    const quint32 replyId = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+    const auto json = QJsonDocument(QJsonArray{nodeEndpoint}).toJson(QJsonDocument::Compact);
     int requests = 0;
-    auto chunk = [&](int offset) {
-        QByteArray data(2, 0);
-        qToLittleEndian(quint16(offset), data.data());
-        bus.replies.push_back({replyId, data + json.mid(offset, 6).leftJustified(6, 0)});
-    };
     bus.onSend = [&](const Frame &f) {
         const int offset = int(qFromLittleEndian<quint32>(f.data));
         require(++requests <= 2 && offset == (requests == 1 ? 0 : 6), "unexpected descriptor resume offset");
         if (requests == 2) {
-            chunk(18); // Still arriving from the previous request after the receive queue was flushed.
-            chunk(0);  // The first JSON chunk also starts with two zero bytes.
+            descriptorChunk(bus, json, 18); // Late data from the previous request.
+            descriptorChunk(bus, json, 0);  // The first JSON chunk also starts with two zero bytes.
         }
-        QByteArray meta(8, 0);
-        qToLittleEndian(quint32(json.size()), meta.data() + 2);
-        qToLittleEndian(quint16(descriptorCrc(json) + (changed && requests == 2)), meta.data() + 6);
-        bus.replies.push_back({replyId, meta});
+        descriptorHeader(bus, json, changed && requests == 2);
         for (int i = offset; i < json.size(); i += 6)
             if (requests != 1 || i != 6)
-                chunk(i);
+                descriptorChunk(bus, json, i);
     };
     try {
         protocol.describe();
@@ -113,85 +259,50 @@ void descriptorResumeTest(bool changed) {
     require(!changed && requests == 2 && protocol.endpoints.contains("config.can_id"), "descriptor resume failed");
 }
 
-void flashTest(bool corrupt) {
+void descriptorTimeoutTest() {
     SimulatedBus bus;
-    const QByteArray image(385, 'x');
-    QByteArray stored;
-    int offset = 0, left = 0;
-    bool go = false;
+    Protocol protocol{bus, 2, 0, false};
+    const auto json = QJsonDocument(QJsonArray{nodeEndpoint}).toJson(QJsonDocument::Compact);
+    const int finalOffset = int((json.size() - 1) / 6) * 6;
+    QList<int> offsets;
     bus.onSend = [&](const Frame &f) {
-        require(!f.ext && !f.fd, "引导协议必须使用标准帧");
-        auto ack = [&] { bus.replies.push_back({f.id, QByteArray(1, char(0x79)).leftJustified(8, 0), false}); };
-        switch (f.id) {
-        case 0x128:
-            require(f.data.toHex() == "7f", "同步错误");
-            ack();
-            break;
-        case 0x44:
-            if (f.data.size() == 2) {
-                require(f.data == be16(1), "擦除页数错误");
-                ack();
-                ack();
-            } else {
-                require(f.data == be16(4).leftJustified(8, 0), "必须只擦除目标页");
-                ack();
-            }
-            break;
-        case 0x31:
-            if (!left) {
-                offset = int(u32(f.data) - 0x08008000);
-                left = quint8(f.data.at(4)) + 1;
-                require(offset == stored.size(), "写地址错误");
-                ack();
-            } else {
-                auto part = f.data.left(left);
-                stored += part;
-                left -= part.size();
-                if (!left)
-                    ack();
-            }
-            break;
-        case 0x11: {
-            offset = int(u32(f.data) - 0x08008000);
-            int size = quint8(f.data.at(4)) + 1;
-            ack();
-            auto bytes = stored.mid(offset, size);
-            if (corrupt)
-                bytes[0] = '!';
-            for (int i = 0; i < size; i += 8)
-                bus.replies.push_back({f.id, bytes.mid(i, 8), false});
-            ack();
-            break;
-        }
-        case 0x21:
-            require(f.data == be32(0x08008000), "启动地址错误");
-            go = true;
-            ack();
-            ack();
-            break;
-        default:
-            throw std::runtime_error("未知引导命令");
+        const int offset = int(qFromLittleEndian<quint32>(f.data));
+        offsets << offset;
+        if (offsets.size() == 1)
+            return; // The descriptor header was lost.
+        descriptorHeader(bus, json);
+        for (int i = offset; i < json.size(); i += 6) {
+            if (offsets.size() == 2 && i + 6 >= json.size())
+                break; // The final chunk was lost, so no gap can be observed.
+            descriptorChunk(bus, json, i);
         }
     };
-    bool rejected = false;
+    protocol.describe();
+    require(offsets == QList<int>{0, 0, finalOffset} && protocol.endpoints.contains("config.can_id"),
+            "descriptor timeouts did not resume from the last complete chunk");
+
+    int attempts = 0;
+    bus.onSend = [&](const Frame &) { require(++attempts <= 5, "unbounded descriptor retries"); };
     try {
-        upgrade(bus, image, [](QString) {});
-    } catch (const std::exception &) {
-        if (!corrupt)
-            throw;
-        rejected = true;
+        protocol.describe();
+        throw std::runtime_error("accepted missing descriptor");
+    } catch (const CanTimeout &) {
+        require(attempts > 1, "lost header was not retried");
     }
-    require(stored == image && go == !corrupt && rejected == corrupt, "升级读回或启动顺序错误");
 }
+
 int main() {
     try {
         controlTest();
+        measuredLimitsTest();
         endpointTest();
+        writeVerificationTest();
+        queryTest();
         narrowNodeTest();
+        descriptorValidationTest();
         descriptorResumeTest(false);
         descriptorResumeTest(true);
-        flashTest(false);
-        flashTest(true);
+        descriptorTimeoutTest();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

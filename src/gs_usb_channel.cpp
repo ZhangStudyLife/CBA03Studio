@@ -41,11 +41,13 @@ class GsUsbChannel final : public AdapterChannel {
                     canfd::CanFrame rx;
                     if (!bus.receive(rx, std::chrono::milliseconds(30)))
                         continue;
+                    if (rx.channel != 0)
+                        continue;
                     if (rx.error || rx.overflow) {
                         reportError();
                         continue;
                     }
-                    if (!rx.remote && !rx.echo && rx.channel == 0)
+                    if (!rx.remote && !rx.echo)
                         enqueue({rx.id, QByteArray(reinterpret_cast<const char *>(rx.data.data()), rx.size),
                                  rx.extended, rx.fd});
                 }
@@ -61,7 +63,7 @@ class GsUsbChannel final : public AdapterChannel {
         tx.extended = f.ext;
         tx.fd = tx.brs = f.fd;
         tx.size = f.data.size();
-        std::copy(f.data.begin(), f.data.end(), tx.data.begin());
+        std::copy(f.data.cbegin(), f.data.cend(), tx.data.begin());
         bus.send(tx, true);
         if (observeTx)
             observeTx(f);

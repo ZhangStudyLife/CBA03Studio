@@ -30,7 +30,10 @@ class StudioUpdater : public QObject {
     QCryptographicHash hash{QCryptographicHash::Sha256};
     StudioRelease release;
     bool staged = false;
+    int percent = -1;
+    QDeadlineTimer retryAfter;
     QString cache;
+    void releaseNetwork();
     void download();
     void consume(QNetworkReply *reply);
     void fail(QString reason);

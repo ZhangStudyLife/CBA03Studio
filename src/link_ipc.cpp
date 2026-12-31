@@ -1,4 +1,32 @@
 #include "link_ipc.h"
+#include <istream>
+#include <stdexcept>
+
+QJsonObject readLinkMessage(std::istream &input) {
+    QByteArray line;
+    char chunk[4096];
+    for (;;) {
+        input.getline(chunk, sizeof(chunk));
+        const auto count = input.gcount() - (input.good() ? 1 : 0); // getline counts the delimiter but omits it.
+        if (input.bad() || (!count && input.fail() && !input.eof()) || count > maxLinkLineBytes - line.size())
+            throw std::runtime_error("通信指令读取失败或长度超限");
+        if (input.fail() && !input.eof()) {
+            line.append(chunk, count);
+            input.clear();
+            continue;
+        }
+        if (!count && input.eof() && line.isEmpty())
+            return {};
+        if (line.isEmpty())
+            line = QByteArray::fromRawData(chunk, count);
+        else
+            line.append(chunk, count);
+        auto object = QJsonDocument::fromJson(line).object();
+        if (object.isEmpty())
+            throw std::runtime_error("通信指令格式无效");
+        return object;
+    }
+}
 
 QByteArray eventLine(const QString &event, QJsonObject payload) {
     payload["event"] = event;
@@ -6,27 +34,41 @@ QByteArray eventLine(const QString &event, QJsonObject payload) {
 }
 
 LinkProcess::LinkProcess() {
-    connect(this, &QProcess::started, this, [this] { pending.clear(); });
+    // The SDK can write diagnostics to stderr. Studio receives its own errors as structured events.
+    setStandardErrorFile(QProcess::nullDevice());
     connect(this, &QProcess::readyReadStandardOutput, this, &LinkProcess::readEvents);
-    connect(this, &QProcess::finished, this, [this] { readEvents(); });
+    connect(this, &QProcess::finished, this, [this] {
+        readEvents();
+        pending.clear();
+        discarding = false;
+    });
 }
 
 void LinkProcess::readEvents() {
-    pending += readAllStandardOutput();
+    const auto bytes = readAllStandardOutput();
     qsizetype offset = 0;
-    for (;;) {
-        auto end = pending.indexOf('\n', offset);
-        if (end < 0)
-            break;
-        auto line = QByteArrayView(pending).sliced(offset, end - offset);
-        offset = end + 1;
-        if (!line.startsWith("CBA "))
+    while (offset < bytes.size()) {
+        const auto end = bytes.indexOf('\n', offset);
+        auto line = QByteArrayView(bytes).sliced(offset, (end < 0 ? bytes.size() : end) - offset);
+        offset = end < 0 ? bytes.size() : end + 1;
+        if (discarding || line.size() > maxLinkLineBytes - pending.size()) {
+            pending.clear();
+            discarding = end < 0;
             continue;
-        auto event = QJsonDocument::fromJson(line.sliced(4).toByteArray()).object();
+        }
+        if (end < 0 || !pending.isEmpty()) {
+            pending.append(line.data(), line.size());
+            if (end < 0)
+                return;
+            line = pending;
+        }
+        QJsonObject event;
+        if (line.startsWith("CBA "))
+            event = QJsonDocument::fromJson(QByteArray::fromRawData(line.data() + 4, line.size() - 4)).object();
+        pending.clear();
         if (onEvent && event.value("event").isString())
             onEvent(event);
     }
-    pending.remove(0, offset);
 }
 
 void LinkProcess::sendCommand(const QJsonObject &command) {

@@ -1,5 +1,6 @@
 #include "can_stream.h"
 #include "adapter_channel.h"
+#include "link_ipc.h"
 #include <iostream>
 #include <thread>
 
@@ -16,6 +17,7 @@ int runCanStream(int nominal, int data) {
         require(nominal > 0 && data >= 0, "Invalid CAN bitrate");
         bus->open(nominal, data, false, 0);
         emitLine({{"event", "ready"}});
+        std::atomic_bool receiveFailed = false;
         std::jthread reader([&](std::stop_token stop) {
             try {
                 while (!stop.stop_requested()) {
@@ -31,18 +33,24 @@ int runCanStream(int nominal, int data) {
                     }
                 }
             } catch (const std::exception &e) {
+                receiveFailed = true;
                 emitLine({{"event", "error"}, {"text", QString::fromUtf8(e.what())}});
             }
         });
-        std::string line;
-        while (std::getline(std::cin, line)) {
-            auto obj = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        for (;;) {
+            const auto obj = readLinkMessage(std::cin);
+            if (receiveFailed)
+                return 2;
+            if (obj.isEmpty())
+                break;
             auto hex = obj["hex"].toString().toLatin1();
+            require(obj["hex"].isString() && hex.size() <= 128 && obj["ext"].isBool() && obj["fd"].isBool(),
+                    "Invalid CAN frame");
             auto bytes = QByteArray::fromHex(hex);
             auto id = obj["id"].toInteger(-1);
             bool ext = obj["ext"].toBool(), fd = obj["fd"].toBool();
-            require(obj["hex"].isString() && bytes.toHex() == hex.toLower() && bytes.size() <= (fd ? 64 : 8) &&
-                        (!fd || data > 0) && id >= 0 && id <= (ext ? 0x1fffffff : 0x7ff),
+            require(bytes.toHex() == hex.toLower() && bytes.size() <= (fd ? 64 : 8) && (!fd || data > 0) && id >= 0 &&
+                        id <= (ext ? 0x1fffffff : 0x7ff),
                     "Invalid CAN frame");
             bus->send({quint32(id), bytes, ext, fd});
             emitLine({{"event", "sent"}});

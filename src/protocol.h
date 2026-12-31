@@ -1,17 +1,26 @@
 #pragma once
+#include "firmware.h"
 #include <QtCore>
 #include <bit>
+#include <chrono>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 struct Frame {
     quint32 id = 0;
     QByteArray data;
     bool ext = true;
     bool fd = false;
+    std::chrono::steady_clock::time_point receivedAt{};
 };
 inline void require(bool ok, const QString &why) {
     if (!ok)
         throw std::runtime_error(why.toUtf8().constData());
+}
+inline void require(bool ok, const char *why) {
+    if (!ok)
+        throw std::runtime_error(why);
 }
 inline QByteArray be32(quint32 n) {
     QByteArray b(4, 0);
@@ -25,7 +34,11 @@ inline QByteArray be16(quint16 n) {
 }
 inline quint32 u32(QByteArrayView b) { return qFromBigEndian<quint32>(b.data()); }
 inline float real32(QByteArrayView b) { return std::bit_cast<float>(u32(b)); }
-inline QByteArray floating(float n) { return be32(std::bit_cast<quint32>(n)); }
+inline quint32 floatBits(double n) {
+    require(std::abs(n) <= std::numeric_limits<float>::max(), "数值超出 float 范围");
+    return std::bit_cast<quint32>(float(n));
+}
+inline QByteArray floating(double n) { return be32(floatBits(n)); }
 struct CanNoReply : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -56,11 +69,16 @@ struct Protocol {
     QString write(const QString &name, const QString &value);
     void action(const QString &name);
     void loadLimits();
+    double mitPositionRange(const QJsonObject &values) const;
     QByteArray control(int mode, const QJsonObject &values);
     QJsonObject ep(const QString &name) const;
 };
 quint16 descriptorCrc(QByteArrayView b);
+int checkedNodeId(const QString &value);
+bool mayRestartDevice(const QString &action);
+int endpointWidth(const QString &type);
 QByteArray encodeValue(QString type, QString value);
+QByteArray encodeEndpointWrite(const QString &name, const QJsonObject &endpoint, const QString &value);
 QString decodeValue(QString type, QByteArrayView value);
-void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress);
-QByteArray firmwareImage(const QString &path);
+void upgrade(Channel &bus, const QByteArray &image, const std::function<void(QString)> &progress,
+             bool recovery = false);

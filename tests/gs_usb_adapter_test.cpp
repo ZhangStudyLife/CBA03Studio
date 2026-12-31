@@ -36,6 +36,7 @@ bool CanFdBus::receive(CanFrame &frame, std::chrono::milliseconds) {
     frame.remote = n == 0;
     frame.echo = n == 1;
     frame.channel = n == 2;
+    frame.error = n == 2;
     frame.fd = true;
     frame.size = 1;
     frame.data[0] = 0xab;

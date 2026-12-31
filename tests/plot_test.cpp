@@ -38,4 +38,28 @@ int main(int argc, char **argv) {
     plot.clear();
     if (render() != empty)
         return 4;
+
+    // Samples separated by a gap are visible, without a line crossing the gap.
+    plot.add(3, 0);
+    plot.add(6, 1);
+    plot.add(9, 0);
+    const auto isolated = render();
+    auto hasInk = [&](int left, int right) {
+        for (int y = 18; y < isolated.height() - 24; ++y)
+            for (int x = left; x <= right; ++x)
+                if (isolated.pixelColor(x, y).red() < 70)
+                    return true;
+        return false;
+    };
+    if (!hasInk(222, 229) || !hasInk(301, 308) || !hasInk(381, 383) || hasInk(245, 287))
+        return 5;
+
+    // A restarted clock begins a new series. Equal timestamps replace the previous value.
+    plot.add(1, 7);
+    plot.add(1, 2);
+    const auto restarted = render();
+    plot.clear();
+    plot.add(1, 2);
+    if (render() != restarted)
+        return 6;
 }
