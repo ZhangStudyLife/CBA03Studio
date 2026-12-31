@@ -29,18 +29,25 @@ void readCommands() {
     std::string line;
     while (std::getline(std::cin, line)) {
         auto cmd = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
-        bool urgent = cmd["op"] == "stop" || cmd["op"] == "estop" || cmd["op"] == "quit";
+        const auto op = cmd.value("op");
+        if (op == "quit")
+            break;
         std::lock_guard guard(inputMutex);
-        if (cmd["op"] == "pulse") {
+        if (op == "pulse") {
             cmd["receipt"] =
                 double(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             if (!input.empty() && input.back()["op"] == "pulse")
                 input.pop_back();
         }
-        if (urgent) {
+        if (op == "stop" || op == "estop") {
             interruptWait = true;
-            input.clear();
-            input.push_front(cmd);
+            // A later node stop must not downgrade a pending bus emergency stop.
+            if (!input.empty() && input.front()["op"] == "estop")
+                input.resize(1);
+            else {
+                input.clear();
+                input.push_front(cmd);
+            }
         } else
             input.push_back(cmd);
         inputReady.notify_one();
@@ -52,6 +59,7 @@ void readCommands() {
 } // namespace
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    std::cin.tie(nullptr);
     auto args = app.arguments();
     if (args.size() == 4 && args[1] == "--can-stream")
         return runCanStream(args[2].toInt(), args[3].toInt());
@@ -62,6 +70,8 @@ int main(int argc, char **argv) {
     if (args.size() != 5 && !(automatic && args.size() == 6))
         return 2;
     int node = args[1].toInt(), arb = args[2].toInt(), data = args[3].toInt();
+    if (node < 1 || node > 127 || arb <= 0 || data < 0)
+        return 2;
     const auto rates = connectionRates(data ? data : arb, args.value(5).toInt(), autoLegacy);
     if (automatic) {
         data = rates.first() > 1000000 ? rates.first() : 0;
@@ -71,6 +81,7 @@ int main(int argc, char **argv) {
     auto bus = makeAdapter([] { return ended || interruptWait; });
     Session session(*bus, node, data > 0, ended, interruptWait, output);
     int rc = 0;
+    bool connected = false;
     std::thread(readCommands).detach();
     try {
         int activeRate = bus->open(arb, data, args[4] == "auto-app", args.value(5).toInt());
@@ -119,6 +130,7 @@ int main(int argc, char **argv) {
             output("legacyready");
         } else
             session.connectMotor();
+        connected = !session.boot && args[4] != "scan";
         // Windows can round short timed waits to ~16 ms at the default clock resolution.
         const bool fineTimer = !session.boot && timeBeginPeriod(1) == TIMERR_NOERROR;
         auto restoreTimer = qScopeGuard([&] {
@@ -141,6 +153,8 @@ int main(int argc, char **argv) {
                     else
                         inputReady.wait_until(g, wake, hasCommand);
                 }
+                if (ended)
+                    break;
                 if (!input.empty()) {
                     c = input.front();
                     input.pop_front();
@@ -148,15 +162,18 @@ int main(int argc, char **argv) {
                 }
             }
             if (!c.isEmpty()) {
-                if (c["op"] == "quit")
-                    break;
                 try {
                     session.runCommand(c);
                     if (c["op"] != "pulse") {
-                        session.pollStart = {};
+                        if (c["op"] != "watch" && c["op"] != "trace" && c["op"] != "update")
+                            session.pollStart = {};
+                        if (c["op"] == "start")
+                            driveAt = Clock::now() + 10ms;
                         output("done", {{"op", c["op"]}});
                     }
                 } catch (const std::exception &e) {
+                    if (interruptWait || ended)
+                        continue;
                     if (session.ownsMotor)
                         session.stop();
                     output("error", {{"text", QString::fromUtf8(e.what())}});
@@ -180,12 +197,14 @@ int main(int argc, char **argv) {
                         session.poll();
                     failures = 0;
                 } catch (const std::exception &e) {
-                    if (session.ownsMotor)
+                    if (interruptWait || ended)
+                        continue;
+                    const bool stopped = session.ownsMotor;
+                    if (stopped)
                         session.stop();
-                    if (!interruptWait && ++failures >= 3)
+                    if (++failures >= 3)
                         throw;
-                    if (!interruptWait)
-                        output("warning", {{"text", QString::fromUtf8(e.what())}});
+                    output(stopped ? "error" : "warning", {{"text", QString::fromUtf8(e.what())}});
                 }
                 if (session.legacy) {
                     sampleAt = Clock::now() + 30ms;
@@ -201,10 +220,18 @@ int main(int argc, char **argv) {
         output("fatal", {{"text", QString::fromUtf8(e.what())}});
         rc = 1;
     }
-    if (session.ownsMotor) {
+    // quit/EOF can overtake a queued stop before the main loop has dispatched it.
+    if (session.ownsMotor || (connected && interruptWait)) {
+        bool emergency;
+        {
+            std::lock_guard guard(inputMutex);
+            emergency = !input.empty() && input.front()["op"] == "estop";
+        }
         try {
-            session.stop();
-        } catch (...) {
+            session.stop(emergency);
+        } catch (const std::exception &e) {
+            output("fatal", {{"text", QString::fromUtf8(e.what())}});
+            rc = 1;
         }
     }
     // Bound the vendor SDK teardown, which can block after unplugging the USB device.

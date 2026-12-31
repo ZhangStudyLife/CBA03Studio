@@ -91,6 +91,27 @@ class AutomationTest(unittest.TestCase):
         with cba03studio.connect(node_id=2, fd=True) as dev:
             self.assertEqual(dev.config.gr, 9)
 
+    def test_stop_on_disconnect(self):
+        for commands, expected in ((("stop", "quit"), 0x63), (("estop", "stop", "quit"), 0xc0), (("estop",), 0xc0)):
+            with self.subTest(commands=commands), subprocess.Popen(
+                    [str(SIMULATOR), "1", "1000000", "0", "app"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as link:
+                link.stdin.write(b'{"op":"trace","enabled":true}\n')
+                link.stdin.flush()
+                for _ in range(100):
+                    line = link.stdout.readline()
+                    if line.startswith(b"CBA ") and json.loads(line[4:]).get("op") == "trace":
+                        break
+                else:
+                    self.fail("Simulator did not enable trace")
+                # The GUI closes the pipe immediately after writing quit.
+                payload = "".join(json.dumps({"op": op}) + "\n" for op in commands)
+                out, _ = link.communicate(payload.encode(), timeout=5)
+                self.assertEqual(link.returncode, 0)
+                events = [json.loads(line[4:]) for line in out.splitlines() if line.startswith(b"CBA ")]
+                sent = [(int(e["id"], 16) >> 18) & 255 for e in events if e.get("dir") == "TX"]
+                self.assertIn(expected, sent)
+
     def test_bench(self):
         self.assertFalse(cba03studio.bench()["enabled"])
         for profile in ("hold", "sine", "step"):

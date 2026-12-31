@@ -58,9 +58,18 @@ int main() {
         s.runCommand({{"op", "estop"}});
         require(((bus.sent.last().id >> 10) & 255) == 255 && ((bus.sent.last().id >> 18) & 255) == 0xc0,
                 "broadcast stop address");
+        s.driving = s.ownsMotor = true;
+        bus.observeTx = [](const Frame &) { throw std::runtime_error("send failed"); };
+        try {
+            s.stop();
+            return 4;
+        } catch (const std::runtime_error &) {
+            require(!s.driving && s.ownsMotor, "failed stop should suppress targets but allow shutdown to retry");
+        }
+        bus.observeTx = {};
         s.legacy = true;
         s.runCommand({{"op", "stop"}});
-        require(!bus.sent.last().ext && bus.sent.last().data.toHex() == "02", "legacy stop encoding");
+        require(!s.ownsMotor && !bus.sent.last().ext && bus.sent.last().data.toHex() == "02", "legacy stop encoding");
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

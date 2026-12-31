@@ -222,14 +222,12 @@ Session::Session(BufferedChannel &b, int node, bool fd, std::atomic_bool &exitFl
 
 void Session::stop(bool emergency) {
     driving = false;
-    ownsMotor = false;
     target.clear();
-    if (legacy) {
+    if (legacy)
         legacyRequest(6, QByteArray(1, 2), false);
-        return;
-    }
-    if (!boot)
+    else if (!boot)
         proto.send(emergency ? 0 : 3, emergency ? 0xc0 : 0x63, QByteArray(8, 0), 0, emergency ? 255 : proto.node);
+    ownsMotor = false;
 }
 
 void Session::connectMotor(QByteArray b) {
