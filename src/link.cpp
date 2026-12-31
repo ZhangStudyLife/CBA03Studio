@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <deque>
 #include <iostream>
 #include <mutex>
@@ -17,8 +16,9 @@
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 namespace {
+constexpr auto drivePeriod = 10ms;
+constexpr auto timerTick = 1ms;
 std::mutex inputMutex;
-std::condition_variable inputReady;
 constexpr size_t maxPendingCommands = 64;
 std::deque<QJsonObject> input;
 QString inputError;
@@ -29,7 +29,7 @@ void output(QString event, QJsonObject o = {}) {
     const auto line = eventLine(event, std::move(o));
     std::cout.write(line.constData(), line.size()).flush();
 }
-void readCommands() {
+void readCommands(HANDLE inputReady) {
     QString failure;
     try {
         for (;;) {
@@ -42,6 +42,8 @@ void readCommands() {
                 cmd["receipt"] = double(
                     std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             std::lock_guard guard(inputMutex);
+            if (ended)
+                return;
             if (op == "stop" || op == "estop") {
                 interruptWait = true;
                 // A later node stop must not downgrade a pending bus emergency stop.
@@ -57,15 +59,35 @@ void readCommands() {
                 require(input.size() < maxPendingCommands, "通信指令积压，已断开连接");
                 input.push_back(std::move(cmd));
             }
-            inputReady.notify_one();
+            SetEvent(inputReady);
         }
     } catch (const std::exception &e) {
         failure = QString::fromUtf8(e.what());
     }
     std::lock_guard guard(inputMutex);
+    if (ended)
+        return;
     inputError = failure;
     ended = true;
-    inputReady.notify_one();
+    SetEvent(inputReady);
+}
+
+void waitForCommand(HANDLE inputReady, HANDLE timer, Clock::time_point wake) {
+    if (wake == Clock::time_point::max()) {
+        require(WaitForSingleObject(inputReady, INFINITE) == WAIT_OBJECT_0, "等待通信指令失败");
+        return;
+    }
+    const auto left = wake - Clock::now();
+    if (left <= 0ms)
+        return;
+    // Negative 100 ns ticks are relative. Input wins if both handles become ready together.
+    using Tick = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
+    LARGE_INTEGER due{};
+    due.QuadPart = -std::chrono::ceil<Tick>(left).count();
+    require(SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE), "设置通信定时器失败");
+    const HANDLE events[] = {inputReady, timer};
+    const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+    require(result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1, "等待通信定时器失败");
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -94,8 +116,10 @@ int main(int argc, char **argv) {
     int rc = 0;
     QString fatal;
     bool connected = false;
-    std::thread(readCommands).detach();
+    const HANDLE inputReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     try {
+        require(inputReady, "创建通信事件失败");
+        std::thread(readCommands, inputReady).detach();
         int activeRate = bus->open(arb, data, args[4] == "auto-app", args.value(5).toInt());
         if (automatic) {
             auto found = detectRate(session.proto, rates, activeRate, autoLegacy, [&](int rate, bool listen) {
@@ -143,11 +167,20 @@ int main(int argc, char **argv) {
         } else
             session.connectMotor();
         connected = !session.boot && args[4] != "scan";
-        // Windows can round short timed waits to ~16 ms at the default clock resolution.
-        const bool fineTimer = !session.boot && timeBeginPeriod(1) == TIMERR_NOERROR;
+        HANDLE timer = nullptr;
+        if (!session.boot) {
+            timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
+            if (!timer && GetLastError() == ERROR_INVALID_PARAMETER)
+                timer = CreateWaitableTimerW(nullptr, FALSE, nullptr); // Windows before 10 version 1803.
+            require(timer, "创建通信定时器失败");
+        }
+        const bool fineTimer = timer && timeBeginPeriod(timerTick.count()) == TIMERR_NOERROR;
         auto restoreTimer = qScopeGuard([&] {
             if (fineTimer)
-                timeEndPeriod(1);
+                timeEndPeriod(timerTick.count());
+            if (timer)
+                CloseHandle(timer);
         });
         auto sampleAt = Clock::now(), driveAt = Clock::now();
         int failures = 0;
@@ -159,11 +192,9 @@ int main(int argc, char **argv) {
                     auto wake = session.boot ? Clock::time_point::max() : sampleAt;
                     if (session.driving)
                         wake = std::min(wake, driveAt);
-                    auto hasCommand = [] { return ended || !input.empty(); };
-                    if (wake == Clock::time_point::max())
-                        inputReady.wait(g, hasCommand);
-                    else
-                        inputReady.wait_until(g, wake, hasCommand);
+                    g.unlock();
+                    waitForCommand(inputReady, timer, wake);
+                    g.lock();
                 }
                 if (ended)
                     break;
@@ -180,7 +211,7 @@ int main(int argc, char **argv) {
                         if (c["op"] != "watch" && c["op"] != "trace" && c["op"] != "update")
                             session.pollStart = {};
                         if (c["op"] == "start")
-                            driveAt = Clock::now() + 10ms;
+                            driveAt = Clock::now() + drivePeriod;
                         output("done", {{"op", c["op"]}});
                     }
                 } catch (const std::exception &e) {
@@ -211,7 +242,9 @@ int main(int argc, char **argv) {
                     output("error", {{"text", "控制已停：界面、心跳或驱动状态异常"}});
                 } else
                     session.sendTarget();
-                driveAt = now + 10ms;
+                now = Clock::now();
+                // Correct up to one timer tick of jitter, never burst after a missed deadline.
+                driveAt = std::max(driveAt, now - timerTick) + drivePeriod;
             }
             if (!session.boot && now >= sampleAt && !interruptWait && !ended) {
                 try {
@@ -233,10 +266,7 @@ int main(int argc, char **argv) {
                 if (session.legacy) {
                     sampleAt = Clock::now() + 30ms;
                 } else {
-                    const auto interval = session.pollInterval(arb);
-                    sampleAt += interval;
-                    if (sampleAt <= now)
-                        sampleAt = now + interval;
+                    sampleAt = std::max(sampleAt, now - timerTick) + session.pollInterval(arb);
                 }
             }
         }
@@ -248,6 +278,9 @@ int main(int argc, char **argv) {
     bool pendingStop, emergency;
     {
         std::lock_guard guard(inputMutex);
+        ended = true;
+        if (inputReady)
+            CloseHandle(inputReady);
         pendingStop = interruptWait;
         emergency = pendingStop && !input.empty() && input.front()["op"] == "estop";
         if (!inputError.isEmpty()) {
