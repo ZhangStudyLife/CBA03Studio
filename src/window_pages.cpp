@@ -204,16 +204,28 @@ QWidget *Window::settingsPage() {
     auto u = new QVBoxLayout(updates);
     u->addWidget(new QLabel("CBA03 Studio   v" STUDIO_VERSION "   ·   Windows x64"));
     autoUpdate = new QCheckBox("自动检查并安装稳定版更新");
-    autoUpdate->setChecked(QSettings().value("updates/automatic", true).toBool());
+    autoUpdate->setChecked(!STUDIO_GS_USB && QSettings().value("updates/automatic", true).toBool());
     u->addWidget(autoUpdate);
+    if (STUDIO_GS_USB)
+        autoUpdate->hide();
     auto stateRow = new QHBoxLayout;
-    button("检查并更新", stateRow, [this] { updater.check(); });
-    updateStatus = new QLabel("电机连接期间会推迟安装。");
+    if (STUDIO_GS_USB)
+        button("查看 gs_usb 构建", stateRow, [] {
+            QDesktopServices::openUrl(QUrl("https://github.com/" STUDIO_REPOSITORY "/actions/workflows/windows.yml"));
+        });
+    else
+        button("检查并更新", stateRow, [this] { updater.check(); });
+    updateStatus =
+        new QLabel(STUDIO_GS_USB ? "gs_usb 实验版请从 Actions 下载同渠道安装包或便携版。" : "电机连接期间会推迟安装。");
     updateStatus->setWordWrap(true);
     stateRow->addWidget(updateStatus, 1);
     u->addLayout(stateRow);
     layout->addWidget(updates);
-    updater.report = [this](QString message) { updateStatus->setText(message); };
+    updater.report = [this](QString message) {
+        updateStatus->setText(message);
+        if (updater.pending() && !uiClock.isActive())
+            uiClock.start();
+    };
     connect(autoUpdate, &QCheckBox::toggled, this, [this](bool enabled) {
         QSettings().setValue("updates/automatic", enabled);
         if (enabled)

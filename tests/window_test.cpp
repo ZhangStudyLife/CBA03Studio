@@ -58,7 +58,8 @@ class WindowTest {
             require(stack->currentIndex() == i && title->text() == nav->item(i)->text(),
                     "navigation did not select page");
         }
-        require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled() && !w.pulse.isActive(),
+        require(!w.start->isEnabled() && !w.record->isEnabled() && !w.estop->isEnabled() && !w.pulse.isActive() &&
+                    !w.uiClock.isActive(),
                 "offline controls or unnecessary control timer");
         auto panel = w.firmwarePanel;
         require(!panel->active() && panel->check->isEnabled() && !panel->compile->isEnabled(),

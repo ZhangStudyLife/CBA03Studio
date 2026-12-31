@@ -9,7 +9,7 @@ int main() {
         {"size", 512},
         {"digest", "sha256:" + QString(64, 'a')},
         {"browser_download_url", "https://github.com/" STUDIO_REPOSITORY "/releases/download/v1.10.0/" + asset}};
-    QJsonObject meta{{"tag_name", "v1.10.0"}, {"assets", QJsonArray{file}}};
+    QJsonObject meta{{"tag_name", "v1.10.0"}, {"draft", false}, {"prerelease", false}, {"assets", QJsonArray{file}}};
     if (studioRelease(meta, "1.9.9").filename != asset || !studioRelease(meta, "1.10.0").version.isEmpty() ||
         !studioRelease(meta, "2.0.0").version.isEmpty())
         return 1;
@@ -36,11 +36,20 @@ int main() {
     } catch (const std::exception &) {
     }
     meta["assets"] = QJsonArray{file};
-    meta["prerelease"] = true;
-    try {
-        studioRelease(meta, "1.0.0");
-        return 3;
-    } catch (const std::exception &) {
+    for (const auto &bad : QList<QJsonObject>{{{"prerelease", true}},
+                                              {{"draft", "false"}},
+                                              {{"draft", QJsonValue::Null}},
+                                              {{"assets", QJsonArray{file, file}}},
+                                              {{"tag_name", "v1.10.0\n"}},
+                                              {{"tag_name", "v65536.0.0"}},
+                                              {{"tag_name", "v9.004.3"}}}) {
+        auto invalid = meta;
+        invalid[bad.begin().key()] = bad.begin().value();
+        try {
+            studioRelease(invalid, "1.0.0");
+            return 3;
+        } catch (const std::exception &) {
+        }
     }
     return 0;
 }

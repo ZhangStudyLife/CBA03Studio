@@ -1,5 +1,6 @@
 #include "window.h"
 #include "firmware.h"
+#include "version.h"
 #include "telemetry.h"
 #include <algorithm>
 #include <cmath>
@@ -85,21 +86,22 @@ Window::Window(bool selfTest) {
             refresh();
         }
     });
-    uiClock.start();
     auto check = [this] {
         if (autoUpdate->isChecked())
             updater.check();
     };
     auto checkTimer = new QTimer(this);
     connect(checkTimer, &QTimer::timeout, this, check);
-    if (!selfTest) {
+    if (!selfTest && !STUDIO_GS_USB) {
         checkTimer->start(6 * 60 * 60 * 1000);
         if (QCoreApplication::arguments().contains("--update-failed"))
-            updateStatus->setText("上次安装未完成，当前版本已重新打开。请检查安装目录写权限并重试。");
+            updateStatus->setText("上次更新未完成，请重新下载安装包，并检查安装目录写权限。");
         else
             QTimer::singleShot(1200, this, check);
     }
     connect(&uiClock, &QTimer::timeout, this, [this] {
+        if (!updater.pending() && (!ready || recovery || current.isEmpty()))
+            uiClock.stop();
         if (updater.pending() && worker.state() == QProcess::NotRunning && !busy && !ready && !stream && !flashing &&
             !recording.isOpen() && !firmwarePanel->active() && !QApplication::activeModalWidget() &&
             !QApplication::activePopupWidget() && updater.apply())
@@ -173,6 +175,8 @@ void Window::flushTrace() {
     pendingTrace.clear();
 }
 void Window::refresh() {
+    if (ready && !recovery && !current.isEmpty() && !uiClock.isActive())
+        uiClock.start();
     if (stream && !pulse.isActive())
         pulse.start();
     else if (!stream)
