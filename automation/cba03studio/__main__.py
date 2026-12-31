@@ -30,6 +30,9 @@ def parser():
     root.epilog = None
     commands = next(action for action in root._actions if isinstance(action, argparse._SubParsersAction))
     commands.add_parser("schema", help="Print the versioned CLI and JSONL API contract (offline)")
+    firmware = commands.add_parser("firmware", help="Check official CBA03 source or build a local BIN without CAN")
+    firmware.add_argument("--build", metavar="COMMIT", help="Full commit from a previous check")
+    firmware.add_argument("--output", type=Path, help="New .bin file for the locally built application")
     common = argparse.ArgumentParser(add_help=False)
     cli._add_connection_args(common, suppress=True)
     commands.add_parser("api", parents=[common], help="Persistent multi-node CAN JSONL requests on stdin/stdout")
@@ -96,6 +99,10 @@ def main(argv):
     if args.cmd == "schema":
         print(json.dumps(schema(commands), ensure_ascii=False))
         return 0
+    if args.cmd == "firmware":
+        from .firmware import run
+        print(json.dumps(run(args.build, args.output), ensure_ascii=False))
+        return 0
     if args.cmd == "script":
         path = Path(args.file).resolve()
         sys.path.insert(0, str(path.parent))
@@ -136,6 +143,6 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:
         sys.exit(130)
-    except (ValueError, OSError, EpError) as exc:
+    except (ValueError, OSError, EpError, subprocess.TimeoutExpired) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(2)

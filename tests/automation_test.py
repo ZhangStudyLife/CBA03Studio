@@ -34,8 +34,10 @@ class AutomationTest(unittest.TestCase):
     def test_executable_discovery(self):
         contract = json.loads(self.exe("schema").stdout)
         self.assertEqual(contract["api_version"], 1)
-        self.assertTrue({"bench", "api", "script", "session", "scan", "shell", "liveplotter", "restore"}
+        self.assertTrue({"bench", "api", "script", "session", "scan", "shell", "liveplotter", "restore", "firmware"}
                         <= contract["commands"].keys())
+        self.assertIn("--build", self.exe("firmware", "--help").stdout)
+        self.assertNotEqual(self.exe("firmware", "--build", "main", check=False).returncode, 0)
         self.assertIn("--profile", self.exe("bench", "--help").stdout)
         self.assertIn("schema", self.exe("--help").stdout)
         self.assertNotEqual(self.exe("unknown-command", check=False).returncode, 0)

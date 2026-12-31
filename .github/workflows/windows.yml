@@ -18,6 +18,33 @@ jobs:
       - run: python3 -m pip install --disable-pip-version-check clang-format==21.1.8
       - run: git ls-files -z 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' | xargs -0 clang-format --dry-run --Werror
 
+  firmware:
+    name: Compare CBA03 firmware with the upstream build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B tests/firmware_source_test.py
+      - uses: actions/checkout@v7
+        with:
+          repository: cyberbeast0829/robot_mc
+          ref: c29399ed598f2898c488222900a1a191c3523f20
+          path: build/robot_mc
+          persist-credentials: false
+      - name: Verify the reviewed source and compare application bytes with the same Arm GCC
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+          src=build/robot_mc
+          revision=$(git -C "$src" rev-parse HEAD)
+          git -C "$src" archive --prefix="robot_mc-$revision/" --format=zip --output=../upstream.zip HEAD
+          make -C "$src" check
+          make -C "$src" hosttest
+          make -C "$src" -j2 all
+          python3 -B tests/firmware_source_test.py build/upstream.zip "$src/build/robot_mc.bin"
+
   build:
     name: Windows build and analysis
     runs-on: windows-2022
@@ -253,7 +280,7 @@ jobs:
   factory_release:
     name: Publish stable Studio release and OTA manifest
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [quality, smoke]
+    needs: [quality, firmware, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -276,7 +303,7 @@ jobs:
   release:
     name: Prepare gs_usb prerelease draft
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gsusb-v')
-    needs: [quality, smoke]
+    needs: [quality, firmware, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write

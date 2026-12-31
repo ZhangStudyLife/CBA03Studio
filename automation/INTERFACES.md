@@ -54,6 +54,19 @@ print(contract["api_version"], list(contract["commands"]))
 
 ## Studio 原生通信
 
+### 检查和编译开源固件
+
+`CBA03Studio.exe firmware` 查询守护兽 `robot_mc` 的 `CBA03_v4.2.89` 分支，返回完整提交号、硬件版本、固件版本、开发版标记和提交链接。该命令不打开 CAN。编译时使用 PATH 中的 Arm GNU Toolchain，指定上一步的完整提交号和一个尚不存在的 BIN 路径。
+
+```powershell
+$info = .\CBA03Studio.exe firmware | ConvertFrom-Json
+.\CBA03Studio.exe firmware --build $info.commit --output ".\CBA03-$($info.commit.Substring(0,8)).bin"
+```
+
+构建前重新核对分支、硬件、开发版标记、Makefile 和链接脚本。返回的 `sha256` 对应本地 BIN，可用于下方的 upgrade。编译器版本可能影响结果，编译成功不代表已在目标硬件上验证。
+
+### 原生会话
+
 `session --can-id 2 --mode auto-app` 启动图形工作台使用的 JSONL 通信进程，也支持 auto-legacy、boot 和 scan。连接成功后先等 ready、legacyready 或 bootready 事件。标准输入每行发送一条 op，输出可交错出现 sample、frame、progress 等异步事件。串行发送操作并等待 done、error 或 fatal。quit 或关闭输入结束会话。
 
 - 参数示例为 `{"op":"read","name":"config.gr"}`，读回值在 value 事件中。watch 接受 names 数组，trace 接受 enabled 布尔值。
