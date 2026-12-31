@@ -42,7 +42,7 @@ if ($GsUsb) { $compilerOptions += '/DGsUsb' }
 # A dependency may return in a newer build. Never retire a file supplied by this installer.
 $inventory = Join-Path $outputPath "retired-$([guid]::NewGuid()).tmp"
 try {
-    $retired = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legacy-1.1.sha256')) {
+    $retired = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legacy.sha256')) {
         if ($line -cnotmatch '^[a-f0-9]{64}  [A-Za-z0-9_][A-Za-z0-9_.\\-]*$' -or $line.Contains('..')) {
             throw "Invalid legacy inventory entry: $line"
         }
