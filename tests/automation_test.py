@@ -2,7 +2,9 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,10 @@ class AutomationTest(unittest.TestCase):
     def test_executable_discovery(self):
         from rmc.version import __version__ as loaded_version
         contract = json.loads(self.exe("schema").stdout)
+        live_schema = StringIO()
+        with redirect_stdout(live_schema):
+            self.assertEqual(main(["schema"]), 0)
+        self.assertEqual(contract, json.loads(live_schema.getvalue()))
         self.assertEqual(contract["api_version"], 1)
         self.assertEqual(contract["rmc_version"], loaded_version)
         self.assertTrue({"bench", "api", "script", "session", "scan", "shell", "liveplotter", "restore", "firmware"}
@@ -67,10 +73,43 @@ class AutomationTest(unittest.TestCase):
     def test_standalone_python(self):
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "用户 script.py"
+            (Path(folder) / "sibling.py").write_text("value = 7\n", encoding="utf-8")
             script.write_text("import cba03studio, rmc, IPython, tkinter, matplotlib.backends.backend_tkagg, sys\n"
+                              "import sibling\n"
+                              "assert sys.flags.no_user_site and sibling.value == 7\n"
                               "assert tkinter.Tcl().eval('info patchlevel')\n"
                               "print(cba03studio.API_VERSION, sys.argv[1])", encoding="utf-8")
             self.assertEqual(self.exe("script", str(script), "两个 节点").stdout.strip(), "1 两个 节点")
+
+    def test_native_cli_without_python(self):
+        # No runtime directory and no physical adapter in this isolated deployment.
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "CBA03Studio.exe"
+            shutil.copy2(DIST / app.name, app)
+            shutil.copy2(SIMULATOR, app.with_name(SIMULATOR.name))
+            (app.parent / "automation").mkdir()
+            shutil.copy2(DIST / "automation/schema.json", app.parent / "automation")
+            env = dict(os.environ, PATH=str(DIST) + os.pathsep + os.environ["PATH"])
+            self.assertEqual(json.loads(subprocess.check_output([app, "schema"], env=env, timeout=10)),
+                             json.loads(self.exe("schema").stdout))
+            for args in (["session", "--can-id", "7"], ["--can-id", "7", "session", "--rate", "5000000"]):
+                with subprocess.Popen([app, *args], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as link:
+                    link.stdin.write(b'{"op":"read","name":"config.can_id"}\n')
+                    link.stdin.flush()
+                    for _ in range(100):
+                        line = link.stdout.readline()
+                        if line.startswith(b"CBA ") and json.loads(line[4:]).get("event") == "value":
+                            self.assertEqual(json.loads(line[4:])["value"], "7")
+                            break
+                    else:
+                        self.fail("Native session did not forward the CAN read")
+                    _, errors = link.communicate(b'{"op":"quit"}\n', timeout=5)
+                    self.assertEqual(link.returncode, 0, errors)
+            result = subprocess.run([app, "session", "--mode", "boot"], input="invalid\n",
+                                    text=True, encoding="utf8", env=env, capture_output=True, timeout=12)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('"event":"fatal"', result.stdout)
 
     def test_multi_node_requests(self):
         messages = [{"id": 1, "method": "set", "node": 2, "params": {"name": "config.gr", "value": 8}},

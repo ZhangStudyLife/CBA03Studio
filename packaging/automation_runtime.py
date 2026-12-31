@@ -124,6 +124,9 @@ def main():
     output = dest.parent / "automation/cba03studio"
     remove_local_bytecode(package, output)
     shutil.copytree(package, output, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    # Generate from the deployed parser and SDK, including after source-only changes.
+    schema = subprocess.check_output([dest / "python.exe", "-B", "-s", "-X", "utf8", "-m", "cba03studio", "schema"])
+    (output.parent / "schema.json").write_bytes(schema.rstrip() + b"\n")
 
 
 if __name__ == "__main__":
