@@ -97,9 +97,8 @@ void fails(Bootloader &bus, const QByteArray &bytes) {
 
 int main(int argc, char **argv) {
     try {
-        auto image = QByteArray::fromHex("002000200980000800bf").leftJustified(pageSize + 13, 'x');
-        if (argc == 2)
-            image = firmwareImage(QString::fromLocal8Bit(argv[1]));
+        const auto fixture = QByteArray::fromHex("002000200980000800bf").leftJustified(pageSize + 13, 'x');
+        const auto image = argc == 2 ? firmwareImage(QString::fromLocal8Bit(argv[1])) : fixture;
         Bootloader good;
         good.nackSync = good.dropRead = true;
         good.ignoreSync = 2;
@@ -112,8 +111,8 @@ int main(int argc, char **argv) {
             require(good.erased[i] == firstPage + i, "wrong erase page");
         Bootloader single;
         single.paddedAck = true;
-        upgrade(single, image.left(385), [](QString) {});
-        require(single.go == 1 && single.erased == QList<int>{4} && single.flash.left(385) == image.left(385),
+        upgrade(single, fixture.left(385), [](QString) {});
+        require(single.go == 1 && single.erased == QList<int>{4} && single.flash.left(385) == fixture.left(385),
                 "single page / padded acknowledgement");
         Bootloader unknown;
         unknown.id = 0x0400;
