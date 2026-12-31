@@ -1,5 +1,4 @@
 import argparse
-from importlib.metadata import version
 import json
 from pathlib import Path
 import runpy
@@ -8,6 +7,7 @@ import sys
 
 from rmc import cli
 from rmc.errors import EpError
+from rmc.version import __version__ as rmc_version
 
 from . import API_VERSION, bench
 from .api import METHODS, serve
@@ -79,7 +79,7 @@ def schema(commands):
             entry["default"] = arg.default
         return entry
     return {"api_version": API_VERSION, "studio_version": (INSTALL / "automation/version.txt").read_text().strip(),
-            "rmc_version": version("robotmc"), "default_can": {"interface": "studio", "channel": "0",
+            "rmc_version": rmc_version, "default_can": {"interface": "studio", "channel": "0",
             "bitrate": 1000000, "can_id": 1}, "commands": {
                 name: [describe(a) for a in sub._actions if a.dest != "help"] for name, sub in commands.choices.items()},
             "api": {"encoding": "UTF-8 JSON Lines", "methods": METHODS,
@@ -94,7 +94,7 @@ def schema(commands):
 def main(argv):
     root, commands = parser()
     if argv in (["--version"], ["version"]):
-        print("CBA03 Studio", (INSTALL / "automation/version.txt").read_text().strip(), "| robotmc", version("robotmc"))
+        print("CBA03 Studio", (INSTALL / "automation/version.txt").read_text().strip(), "| robotmc", rmc_version)
         return 0
     args = root.parse_args(argv)
     if args.cmd == "help":

@@ -32,8 +32,10 @@ class AutomationTest(unittest.TestCase):
                               check=check, timeout=25, cwd=DIST.parent)
 
     def test_executable_discovery(self):
+        from rmc.version import __version__ as loaded_version
         contract = json.loads(self.exe("schema").stdout)
         self.assertEqual(contract["api_version"], 1)
+        self.assertEqual(contract["rmc_version"], loaded_version)
         self.assertTrue({"bench", "api", "script", "session", "scan", "shell", "liveplotter", "restore", "firmware"}
                         <= contract["commands"].keys())
         self.assertIn("--build", self.exe("firmware", "--help").stdout)
