@@ -63,9 +63,9 @@ void applyStudioStyle(QApplication &app) {
         QSpinBox::up-button:hover,QDoubleSpinBox::up-button:hover,QSpinBox::down-button:hover,QDoubleSpinBox::down-button:hover {
             background:#e3efeb;border-radius:3px;}
         QComboBox QAbstractItemView {background:white;selection-background-color:#d7ebe5;selection-color:#103e36;}
-        QTableWidget,QPlainTextEdit {background:white;alternate-background-color:#f6f9f9;border:1px solid #d5e1e1;
+        QTableView,QPlainTextEdit {background:white;alternate-background-color:#f6f9f9;border:1px solid #d5e1e1;
             border-radius:7px;selection-background-color:#d8eee7;selection-color:#123f36;}
-        QTableWidget::item {padding:3px;}
+        QTableView::item {padding:3px;}
         QHeaderView::section {background:#e9f0f0;color:#405b60;border:0;border-bottom:1px solid #cfdddd;padding:7px;}
         QCheckBox {spacing:7px;}
         QToolTip {background:#17373c;color:white;border:0;padding:4px;}

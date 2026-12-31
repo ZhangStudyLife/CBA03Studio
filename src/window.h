@@ -4,6 +4,26 @@
 #include "updater.h"
 #include "firmware_panel.h"
 #include <QtWidgets>
+#include <array>
+
+class EndpointModel final : public QAbstractTableModel {
+  public:
+    using QAbstractTableModel::QAbstractTableModel;
+    enum Column { Name, Type, Access, Unit, Range, Value, ColumnCount };
+    using Row = std::array<QString, ColumnCount>;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(rows.size()); }
+    int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : ColumnCount; }
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    void replace(QList<Row> data);
+    int rowFor(const QString &name) const { return rowOf.value(name, -1); }
+    void setValue(const QString &name, const QString &value);
+
+  private:
+    QList<Row> rows;
+    QHash<QString, int> rowOf;
+};
+
 class Window : public QMainWindow {
   public:
     explicit Window(bool selfTest);
@@ -38,14 +58,14 @@ class Window : public QMainWindow {
     QMap<QString, QDoubleSpinBox *> fields;
     QMap<QString, QLabel *> labels;
     Plot *plots[2];
-    QTableWidget *table;
+    QTableView *table;
+    EndpointModel *endpointModel;
     QLineEdit *filter, *edit;
     QPlainTextEdit *raw, *events;
     QStringList pendingTrace;
     QCheckBox *trace;
     QPushButton *readBtn, *writeBtn, *actBtn, *backupBtn, *restoreBtn, *flashBtn;
-    QMap<QString, QJsonObject> endpoints;
-    QMap<QString, int> rowOf;
+    QHash<QString, QPushButton *> endpointActions;
     bool ready = false, busy = false, stream = false, recovery = false, closing = false, flashing = false;
     bool positionInitialized = false;
     qint64 lastSample = -1;
@@ -68,7 +88,7 @@ class Window : public QMainWindow {
     void copyPosition();
     void motion(bool update);
     void action(QString name);
-    void showEndpoints(QJsonArray);
+    void showEndpoints(const QJsonArray &);
     void recordToggle();
     void startRecording(const QString &path);
     bool confirm(QString message);

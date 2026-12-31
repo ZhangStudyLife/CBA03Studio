@@ -34,6 +34,36 @@ QString axisName(int a) {
     }
 }
 } // namespace
+
+QVariant EndpointModel::headerData(int section, Qt::Orientation orientation, int role) const {
+    static const QStringList titles = {"设备端点", "类型", "权限", "单位", "范围", "实机读值"};
+    if (orientation == Qt::Horizontal && role == Qt::DisplayRole)
+        return titles.value(section);
+    return {};
+}
+QVariant EndpointModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || (role != Qt::DisplayRole && role != Qt::ToolTipRole))
+        return {};
+    return rows.at(index.row())[index.column()];
+}
+void EndpointModel::replace(QList<Row> data) {
+    beginResetModel();
+    rows = std::move(data);
+    rowOf.clear();
+    rowOf.reserve(rows.size());
+    for (int row = 0; row < rows.size(); ++row)
+        rowOf.insert(rows.at(row)[Name], row);
+    endResetModel();
+}
+void EndpointModel::setValue(const QString &name, const QString &value) {
+    const int row = rowFor(name);
+    if (row < 0 || rows.at(row)[Value] == value)
+        return;
+    rows[row][Value] = value;
+    const auto cell = index(row, Value);
+    emit dataChanged(cell, cell, {Qt::DisplayRole, Qt::ToolTipRole});
+}
+
 Window::Window(bool selfTest) {
     buildWorkspace();
     timer.start();
@@ -115,8 +145,8 @@ void Window::setStatus(const QString &text, const QString &tone) {
     }
 }
 QString Window::selected() const {
-    int i = table->currentRow();
-    return i >= 0 && !table->isRowHidden(i) && table->item(i, 0) ? table->item(i, 0)->text() : QString();
+    const auto rows = table->selectionModel()->selectedRows(EndpointModel::Name);
+    return rows.isEmpty() ? QString() : rows.constFirst().data().toString();
 }
 QJsonObject Window::values() const {
     QJsonObject v;
@@ -172,8 +202,9 @@ void Window::refresh() {
     modeBox->setDisabled(stream || busy);
     stop->setEnabled(active && !recovery && !flashing);
     estop->setEnabled(stop->isEnabled() && !legacy);
-    auto o = endpoints.value(selected());
-    auto type = o["type"].toString(), access = o["access"].toString();
+    const int row = endpointModel->rowFor(selected());
+    const auto type = endpointModel->index(row, EndpointModel::Type).data().toString();
+    const auto access = endpointModel->index(row, EndpointModel::Access).data().toString();
     bool function = type == "function" || type == "void";
     readBtn->setEnabled(idle && !function && access.contains('r'));
     writeBtn->setEnabled(idle && !function && access.contains('w'));
@@ -183,9 +214,8 @@ void Window::refresh() {
     restoreBtn->setEnabled(idle);
     flashBtn->setEnabled(canFlash());
     firmwarePanel->setEnabled(!busy && !stream && !flashing);
-    for (auto b : findChildren<QPushButton *>())
-        if (b->property("endpoint").isValid())
-            b->setEnabled(idle && endpoints.contains(b->property("endpoint").toString()));
+    for (auto i = endpointActions.cbegin(); i != endpointActions.cend(); ++i)
+        i.value()->setEnabled(idle && endpointModel->rowFor(i.key()) >= 0);
 }
 void Window::updateWatches() {
     if (!ready || recovery || legacy)
@@ -200,10 +230,15 @@ void Window::updateWatches() {
 void Window::clearLive() {
     flushTrace();
     csvEndpoints.clear();
-    for (auto box : signalBox) {
-        QSignalBlocker quiet(box);
-        while (box->count() > int(std::size(signalsList)))
-            box->removeItem(box->count() - 1);
+    {
+        QSignalBlocker quietFirst(signalBox[0]), quietSecond(signalBox[1]);
+        constexpr int builtins = std::size(signalsList);
+        for (int i = 0; i < 2; ++i)
+            if (signalBox[i]->currentIndex() >= builtins)
+                signalBox[i]->setCurrentIndex(defaultPlotSignals[i]);
+        auto model = signalBox[0]->model();
+        if (model->rowCount() > builtins)
+            model->removeRows(builtins, model->rowCount() - builtins);
     }
     if (recording.isOpen()) {
         recording.close();
@@ -212,9 +247,8 @@ void Window::clearLive() {
     current = {};
     positionInitialized = false;
     lastSample = -1;
-    endpoints.clear();
-    rowOf.clear();
-    table->setRowCount(0);
+    endpointModel->replace({});
+    edit->clear();
     version->clear();
     hardwareVersion.clear();
     firmwareVersion.clear();
@@ -290,7 +324,7 @@ void Window::motion(bool update) {
     send({{"op", update ? "update" : "start"}, {"mode", modeBox->currentIndex()}, {"values", values()}});
 }
 void Window::action(QString name) {
-    if (!endpoints.contains(name)) {
+    if (endpointModel->rowFor(name) < 0) {
         log("当前固件没有此动作：" + name);
         return;
     }
@@ -379,30 +413,23 @@ void Window::startRecording(const QString &path) {
     record->setText("结束记录");
     refresh();
 }
-void Window::showEndpoints(QJsonArray list) {
-    table->setRowCount(list.size());
-    int row = 0;
+void Window::showEndpoints(const QJsonArray &list) {
+    QList<EndpointModel::Row> rows;
+    rows.reserve(list.size());
     for (auto item : list) {
-        auto o = item.toObject();
-        auto key = o["name"].toString();
-        endpoints[key] = o;
+        const auto o = item.toObject();
+        const auto key = o["name"].toString();
         const auto type = o["type"].toString();
-        if (key.startsWith("telemetry.") && o["access"].toString().contains('r') && type != "double" &&
-            !type.endsWith("64")) {
-            QString unit = o["unit"].toString();
-            for (auto box : signalBox)
-                box->addItem(unit.isEmpty() ? key : key + " (" + unit + ")", key);
-        }
-        rowOf[key] = row;
-        QString range = o.contains("min") || o.contains("max")
-                            ? QString("%1 … %2").arg(o["min"].toVariant().toString(), o["max"].toVariant().toString())
-                            : "";
-        QStringList cols = {key, o["type"].toString(), o["access"].toString(), o["unit"].toString(), range, ""};
-        for (int j = 0; j < cols.size(); j++)
-            table->setItem(row, j, new QTableWidgetItem(cols[j]));
-        table->setRowHidden(row, !key.contains(filter->text(), Qt::CaseInsensitive));
-        row++;
+        const auto access = o["access"].toString();
+        const auto unit = o["unit"].toString();
+        if (key.startsWith("telemetry.") && access.contains('r') && type != "double" && !type.endsWith("64"))
+            signalBox[0]->addItem(unit.isEmpty() ? key : key + " (" + unit + ")", key);
+        QString range;
+        if (o.contains("min") || o.contains("max"))
+            range = QString("%1 … %2").arg(o["min"].toVariant().toString(), o["max"].toVariant().toString());
+        rows.append({key, type, access, unit, range, {}});
     }
+    endpointModel->replace(std::move(rows));
 }
 void Window::handle(const QJsonObject &o) {
     auto e = o["event"].toString();
@@ -444,7 +471,7 @@ void Window::handle(const QJsonObject &o) {
         limitsText->setText(QString("减速比 %1   ·   %2")
                                 .arg(o["gear"].toDouble())
                                 .arg(o["calibrated"] == "true" ? "已校准" : "未校准"));
-        log(QString("已读取 %1 个实机端点").arg(endpoints.size()));
+        log(QString("已读取 %1 个实机端点").arg(endpointModel->rowCount()));
         if (trace->isChecked())
             send({{"op", "trace"}, {"enabled", true}}, false);
     } else if (e == "sample") {
@@ -488,9 +515,9 @@ void Window::handle(const QJsonObject &o) {
             return;
     } else if (e == "value") {
         QString key = o["name"].toString();
-        if (rowOf.contains(key))
-            table->item(rowOf[key], 5)->setText(o["value"].toString());
-        log(key + " = " + o["value"].toString());
+        const auto value = o["value"].toString();
+        endpointModel->setValue(key, value);
+        log(key + " = " + value);
     } else if (e == "frame") {
         // Timestamp on receipt, then lay out one bounded batch per display update.
         if (pendingTrace.isEmpty())

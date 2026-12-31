@@ -14,3 +14,5 @@ inline constexpr Signal signalsList[] = {{"pos", "输出轴位置", "rad"},
                                          {"power", "电功率（估算）", "W"},
                                          {"mechanical", "机械功率（估算）", "W"},
                                          {"torque", "输出轴力矩（估算）", "N·m"}};
+
+inline constexpr int defaultPlotSignals[] = {0, 2}; // Position and Iq.

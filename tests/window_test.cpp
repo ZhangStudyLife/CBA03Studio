@@ -103,11 +103,34 @@ class WindowTest {
         w.handle({{"event", "ready"},
                   {"gear", 9},
                   {"endpoints",
-                   QJsonArray{QJsonObject{{"name", "config.gr"}, {"id", 2}, {"type", "float"}, {"access", "rw"}}}}});
-        w.table->setCurrentCell(0, 0);
+                   QJsonArray{QJsonObject{{"name", "config.gr"}, {"id", 2}, {"type", "float"}, {"access", "rw"}},
+                              QJsonObject{{"name", "telemetry.iq"}, {"id", 3}, {"type", "float"}, {"access", "r"}},
+                              QJsonObject{{"name", "action.save"}, {"id", 4}, {"type", "function"}}}}});
+        auto parameters = w.table->model();
+        w.table->setCurrentIndex(parameters->index(0, 0));
         require(w.writeBtn->isEnabled() && w.readBtn->isEnabled(), "endpoint permissions");
+        w.edit->setText("11");
+        w.filter->setText("Telemetry.");
+        require(parameters->rowCount() == 1 && w.selected().isEmpty() && !w.readBtn->isEnabled() &&
+                    !w.writeBtn->isEnabled() && w.edit->text().isEmpty(),
+                "filter silently switched selected endpoint");
+        w.table->setCurrentIndex(parameters->index(0, 2));
+        require(w.selected() == "telemetry.iq" && w.readBtn->isEnabled() && !w.writeBtn->isEnabled(),
+                "filtered endpoint permissions");
+        w.handle({{"event", "value"}, {"name", "config.gr"}, {"value", "9"}});
+        require(parameters->index(0, EndpointModel::Value).data().toString().isEmpty(),
+                "readback applied to a different endpoint after filtering");
+        w.filter->setText("config.");
+        require(parameters->index(0, EndpointModel::Value).data().toString() == "9", "hidden readback lost");
+        w.filter->setText("action.");
+        w.table->setCurrentIndex(parameters->index(0, 0));
+        require(w.actBtn->isEnabled() && !w.readBtn->isEnabled() && !w.writeBtn->isEnabled() &&
+                    w.endpointActions.value("action.save")->isEnabled() &&
+                    !w.endpointActions.value("action.calibrate")->isEnabled(),
+                "device action permissions");
         w.filter->setText("missing");
-        require(!w.readBtn->isEnabled() && !w.writeBtn->isEnabled(), "hidden endpoint still actionable");
+        require(!w.actBtn->isEnabled() && !w.readBtn->isEnabled() && !w.writeBtn->isEnabled(),
+                "hidden endpoint still actionable");
         w.handle({{"event", "version"}, {"hw", "4.2.98"}, {"fw", "1.1.6"}});
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
         require(!w.flashBtn->isEnabled(), "upgrade offered on different hardware");
@@ -146,8 +169,15 @@ class WindowTest {
                     w.raw->document()->lastBlock().text().endsWith("RX   1A   524"),
                 "trace burst lost ordering or newest frames");
         w.handle({{"event", "version"}, {"fw", "1.0.7"}});
+        const int signal = w.signalBox[1]->findData("telemetry.iq");
+        w.signalBox[1]->setCurrentIndex(signal);
+        require(signal >= 0 && w.signalBox[0]->findData("telemetry.iq") == signal &&
+                    w.signalBox[0]->currentData() == "pos",
+                "chart selectors did not keep independent selections");
         w.clearLive();
-        require(w.table->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden(),
+        require(w.table->model()->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden() &&
+                    w.signalBox[0]->findData("telemetry.iq") < 0 && w.signalBox[1]->findData("telemetry.iq") < 0 &&
+                    w.signalBox[1]->currentData() == "iq",
                 "stale device details");
         w.recovery = w.busy = true;
         w.worker.start(QCoreApplication::applicationDirPath() + "/missing-worker.exe", QStringList{});
@@ -159,11 +189,12 @@ class WindowTest {
         w.node->setValue(127);
         w.connectDevice();
         until([&] { return w.ready && w.lastSample >= 0; }, "no descriptor or telemetry from simulated link");
-        require(w.table->rowCount() == 17 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
+        require(w.table->model()->rowCount() == 17 && w.start->isEnabled() && w.cards["iq"]->text() == "2.500",
                 "telemetry did not reach workspace");
         w.send({{"op", "write"}, {"name", "config.gr"}, {"value", "8"}});
-        auto row = w.rowOf.value("config.gr", -1);
-        until([&] { return !w.busy && row >= 0 && w.table->item(row, 5)->text() == "8"; },
+        w.filter->setText("config.gr");
+        const auto gearCell = w.table->model()->index(0, EndpointModel::Value);
+        until([&] { return !w.busy && gearCell.data().toString() == "8"; },
               "write/readback did not reach parameter page");
         w.send({{"op", "read"}, {"name", "bad.endpoint"}});
         until([&] { return !w.busy && w.notice->text().contains("bad.endpoint"); }, "worker error lost");
@@ -190,7 +221,7 @@ class WindowTest {
         w.send({{"op", "restore"}, {"values", QJsonObject{{"config.gr", "9"}}}});
         until([&] { return !w.busy; }, "restore did not complete");
         w.send({{"op", "read"}, {"name", "config.gr"}});
-        until([&] { return !w.busy && w.table->item(row, 5)->text() == "9"; }, "restored value mismatch");
+        until([&] { return !w.busy && gearCell.data().toString() == "9"; }, "restored value mismatch");
         w.modeBox->setCurrentIndex(4);
         w.send({{"op", "start"}, {"mode", 4}, {"values", w.values()}});
         until([&] { return w.stream && w.apply->isEnabled(); }, "simulated drive did not enable");
@@ -207,7 +238,7 @@ class WindowTest {
         auto disconnect = [&] {
             w.disconnectDevice();
             until([&] { return w.worker.state() == QProcess::NotRunning && !w.ready; }, "link did not disconnect");
-            require(w.status->text() == "未连接" && !w.start->isEnabled() && w.table->rowCount() == 0,
+            require(w.status->text() == "未连接" && !w.start->isEnabled() && w.table->model()->rowCount() == 0,
                     "disconnect retained active state");
         };
         disconnect();

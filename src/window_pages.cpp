@@ -295,12 +295,16 @@ QWidget *Window::monitorPage() {
         bar->addWidget(key);
         auto box = new QComboBox;
         box->setAccessibleName(QString("曲线 %1 信号").arg(i + 1));
-        for (const auto &s : signalsList)
-            box->addItem(QString("%1 (%2)").arg(s.name, s.unit), s.key);
+        if (i == 0) {
+            for (const auto &s : signalsList)
+                box->addItem(QString("%1 (%2)").arg(s.name, s.unit), s.key);
+        } else {
+            box->setModel(signalBox[0]->model());
+        }
         signalBox[i] = box;
         box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         box->setMinimumContentsLength(16);
-        box->setCurrentIndex(i == 0 ? 0 : 2);
+        box->setCurrentIndex(defaultPlotSignals[i]);
         bar->addWidget(box);
         bar->addStretch();
         if (!i)
@@ -400,26 +404,34 @@ QWidget *Window::parameterPage() {
     filter->setPlaceholderText("筛选端点名称");
     filter->setClearButtonEnabled(true);
     l->addWidget(filter);
-    table = new QTableWidget(0, 6);
-    table->setHorizontalHeaderLabels({"设备端点", "类型", "权限", "单位", "范围", "实机读值"});
+    table = new QTableView;
+    endpointModel = new EndpointModel(table);
+    auto filtered = new QSortFilterProxyModel(table);
+    filtered->setSourceModel(endpointModel);
+    filtered->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    table->setModel(filtered);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setAlternatingRowColors(true);
     table->setShowGrid(false);
-    for (int column = 1; column < 6; ++column)
+    // Measure the visible rows on readback, not the entire descriptor.
+    table->horizontalHeader()->setResizeContentsPrecision(0);
+    for (int column = 1; column < EndpointModel::ColumnCount; ++column)
         table->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     table->horizontalHeader()->setMinimumSectionSize(68);
     table->verticalHeader()->hide();
     l->addWidget(table, 1);
-    connect(filter, &QLineEdit::textChanged, this, [this](const QString &v) {
-        for (int i = 0; i < table->rowCount(); i++)
-            table->setRowHidden(i, !table->item(i, 0)->text().contains(v, Qt::CaseInsensitive));
+    connect(filter, &QLineEdit::textChanged, this, [this, filtered](const QString &v) {
+        const auto previous = selected();
+        filtered->setFilterFixedString(v);
+        if (selected() != previous)
+            table->setCurrentIndex({});
         refresh();
     });
-    connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
+    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         edit->clear();
         refresh();
     });
@@ -505,8 +517,7 @@ QWidget *Window::servicePage() {
                                                  {"清除故障", "action.clear_fault"},
                                                  {"保存到 Flash", "action.save"}};
     for (const auto &[title, path] : cmds) {
-        auto b = button(title, common, [this, path] { action(path); });
-        b->setProperty("endpoint", path);
+        endpointActions[path] = button(title, common, [this, path] { action(path); });
     }
     common->addStretch();
     auto maintenance = new QGroupBox("配置与固件");
@@ -544,8 +555,7 @@ QWidget *Window::servicePage() {
         if (confirm("将备份逐项写入当前设备 RAM 并读回核对？中途失败时已写入的项保留。"))
             send({{"op", "restore"}, {"values", o["values"]}});
     });
-    auto reboot = button("重启设备", tools, [this] { action("action.reboot"); });
-    reboot->setProperty("endpoint", "action.reboot");
+    endpointActions["action.reboot"] = button("重启设备", tools, [this] { action("action.reboot"); });
     auto rescue = button("连接 Bootloader", tools, [this] {
         if (worker.state() == QProcess::NotRunning)
             connectDevice(true);
