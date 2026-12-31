@@ -92,6 +92,12 @@ void waitForCommand(HANDLE inputReady, HANDLE timer, Clock::time_point wake) {
 } // namespace
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    // Python can start Link without the Studio frontend. Protect that session from in-place installs too.
+    const auto installerGuard = CreateMutexW(nullptr, FALSE, L"CBA03Studio.Gui");
+    const auto releaseGuard = qScopeGuard([&] {
+        if (installerGuard)
+            CloseHandle(installerGuard);
+    });
     std::cin.tie(nullptr);
     auto args = app.arguments();
     if (args.size() == 4 && args[1] == "--can-stream")

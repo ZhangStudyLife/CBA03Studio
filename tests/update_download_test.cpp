@@ -89,6 +89,13 @@ int main(int argc, char **argv) {
         updater.check();
         wait();
         require(updater.pending(), "streamed multi-buffer installer did not verify: " + message);
+        QProcess worker;
+        worker.start(QCoreApplication::applicationDirPath() + "/CBA03Link.exe", {"1", "500000", "0", "boot"});
+        require(worker.waitForStarted(3000) && worker.waitForReadyRead(3000), "simulated SDK worker failed to start");
+        require(!updater.apply() && updater.pending() && message.contains("等待其他"),
+                "auto-update must wait for a standalone worker");
+        worker.closeWriteChannel();
+        require(worker.waitForFinished(3000), "SDK worker did not finish");
         updater.cancel();
         updater.check();
         updater.cancel();

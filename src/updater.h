@@ -31,6 +31,7 @@ class StudioUpdater : public QObject {
     StudioRelease release;
     bool staged = false;
     int percent = -1;
+    QDeadlineTimer retryAfter;
     QString cache;
     void releaseNetwork();
     void download();

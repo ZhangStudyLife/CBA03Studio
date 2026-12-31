@@ -1,10 +1,35 @@
 #include "updater.h"
 #include "version.h"
 #include <stdexcept>
+#include <qt_windows.h>
+#include <tlhelp32.h>
 
 namespace {
 constexpr qint64 maxManifest = 64 * 1024;
 constexpr qint64 chunkSize = 64 * 1024;
+bool otherStudioRunning() {
+    // The installer's AppMutex spans both editions in this Windows session. A standalone
+    // CLI or SDK worker may be controlling a motor even if this window is disconnected.
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return true;
+    const auto closeSnapshot = qScopeGuard([&] { CloseHandle(snapshot); });
+    const auto current = GetCurrentProcessId();
+    DWORD session = 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!ProcessIdToSessionId(current, &session) || !Process32FirstW(snapshot, &entry))
+        return true;
+    do {
+        if (entry.th32ProcessID == current ||
+            (_wcsicmp(entry.szExeFile, L"CBA03Studio.exe") && _wcsicmp(entry.szExeFile, L"CBA03Link.exe")))
+            continue;
+        DWORD other = 0;
+        if (ProcessIdToSessionId(entry.th32ProcessID, &other) && other == session)
+            return true;
+    } while (Process32NextW(snapshot, &entry));
+    return false;
+}
 void requireRelease(bool ok, const QString &message) {
     if (!ok)
         throw std::runtime_error(message.toStdString());
@@ -79,6 +104,7 @@ void StudioUpdater::cancel() {
     output.close();
     stage.reset();
     staged = false;
+    retryAfter = QDeadlineTimer{};
 }
 void StudioUpdater::fail(QString reason) {
     cancel();
@@ -186,8 +212,13 @@ void StudioUpdater::download() {
     });
 }
 bool StudioUpdater::apply() {
-    if (!staged)
+    if (!staged || !retryAfter.hasExpired())
         return false;
+    if (otherStudioRunning()) {
+        retryAfter.setRemainingTime(3000);
+        report("已校验，正在等待其他工作台、命令行和通信进程退出");
+        return false;
+    }
     QString dir = QCoreApplication::applicationDirPath();
     QString helper = stage->filePath("CBA03Apply.exe");
     if (!QFile::copy(dir + "/CBA03Apply.exe", helper)) {
