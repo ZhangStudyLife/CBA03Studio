@@ -138,6 +138,15 @@ class AutomationTest(unittest.TestCase):
         self.assertIn("error", results[4])
         self.assertEqual(results[5], {"id": 5, "result": 2})
 
+    def test_protocol_specific_api_trees(self):
+        for protocol, endpoint in (("cyberbeast", "telemetry.test"), ("legacy", "telemetry.position"),
+                                   ("canopen", "od.x1000.device_type")):
+            source, sink = StringIO('{"id":1,"method":"tree"}\n'), StringIO()
+            with self.subTest(protocol=protocol), patch.object(sys, "stdin", source), redirect_stdout(sink):
+                self.assertEqual(main(["api", "--protocol", protocol]), 0)
+                entries = json.loads(sink.getvalue())["result"]
+                self.assertIn(endpoint, {entry["name"] for entry in entries})
+
     def test_bad_requests_do_not_reach_can_or_break_the_next_line(self):
         bad = '{"id":1,"method":"get","params":{"name":"' + 'x' * (MAX_REQUEST_CHARS * 3) + '"}}'
         lines = [bad, '{"id":NaN,"method":"tree"}', '{"id":1e400,"method":"info"}',

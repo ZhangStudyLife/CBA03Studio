@@ -14,7 +14,7 @@
 
 默认通过本发行版的 USB-CAN 适配器以 Classic 1 Mbit/s 通信。设备使用 FD 时加 `--fd --data-bitrate 5000000`，节点号与速率应匹配设备。也可以选用 RMC 支持的其他 CAN 后端、开发板 CDC 串口或 vendor USB，具体见子命令帮助。图形工作台和自动化会话分时使用同一适配器。
 
-RMC 0.6.0 的 `tree`、`get`、`monitor` 和 JSONL `api` 可以用 `--protocol legacy` 或 `--protocol canopen` 访问对应的 Classic CAN 设备。默认使用 `cyberbeast`。`motion` 可以预览位置、速度、力矩和电流指令，加入 `--enable` 后会驱动电机。`bench` 只支持 CyberBeast。Studio 的固件写入统一走原生 `session` 的 `upgrade` 或工作台。
+RMC 0.6.0 的 `tree`、`get`、`monitor` 和 JSONL `api` 可以用 `--protocol legacy` 或 `--protocol canopen` 访问对应的 Classic CAN 设备。默认使用 `cyberbeast`。Legacy 和 CANopen 的端点表由 SDK 合成，显示端点表不能证明设备已响应。Legacy 连接会将反馈格式设为位置和速度。`motion` 可以预览位置、速度、力矩和电流指令，加入 `--enable` 后会驱动电机。`bench` 只支持 CyberBeast。Studio 的固件写入统一走原生 `session` 的 `upgrade` 或工作台。
 
 `bench` 默认读取设备身份、模式和位置。显式指定 `--input-mode`、`--can-timeout` 或 `--save` 会更改或保存配置。`--enable` 才运行运动测试。支持 hold、sine、step，位置和幅值以输出轴 rad 表示。示例为 `bench --can-id 2 --enable --profile sine --amplitude 0.05 --duration 3 --json`。固件的 `config.p_max` 为零时，按实际构建指定 `--position-range 1` 或 `12.5`。输出包括新收到的反馈样本数、位置跟踪平均绝对误差、均方根误差、峰值误差，以及伺服发送频率、最大帧间隔和丢帧计数。运动退出时请求并检查空闲模式。
 
