@@ -113,6 +113,43 @@ void descriptorResumeTest(bool changed) {
     require(!changed && requests == 2 && protocol.endpoints.contains("config.can_id"), "descriptor resume failed");
 }
 
+void descriptorTimeoutTest() {
+    SimulatedBus bus;
+    Protocol protocol{bus, 2, 0, false};
+    const QByteArray json = R"([{"id":1,"name":"config.can_id"}])";
+    const quint32 replyId = (4u << 26) | (0x25u << 18) | (254u << 10) | (2u << 2);
+    QList<int> offsets;
+    bus.onSend = [&](const Frame &f) {
+        const int offset = int(qFromLittleEndian<quint32>(f.data));
+        offsets << offset;
+        if (offsets.size() == 1)
+            return; // The descriptor header was lost.
+        QByteArray meta(8, 0);
+        qToLittleEndian(quint32(json.size()), meta.data() + 2);
+        qToLittleEndian(descriptorCrc(json), meta.data() + 6);
+        bus.replies.push_back({replyId, meta});
+        for (int i = offset; i < json.size(); i += 6) {
+            if (offsets.size() == 2 && i + 6 >= json.size())
+                break; // The final chunk was lost, so no gap can be observed.
+            QByteArray header(2, 0);
+            qToLittleEndian(quint16(i), header.data());
+            bus.replies.push_back({replyId, header + json.mid(i, 6).leftJustified(6, 0)});
+        }
+    };
+    protocol.describe();
+    require(offsets == QList<int>{0, 0, 30} && protocol.endpoints.contains("config.can_id"),
+            "descriptor timeouts did not resume from the last complete chunk");
+
+    int attempts = 0;
+    bus.onSend = [&](const Frame &) { require(++attempts <= 5, "unbounded descriptor retries"); };
+    try {
+        protocol.describe();
+        throw std::runtime_error("accepted missing descriptor");
+    } catch (const CanTimeout &) {
+        require(attempts > 1, "lost header was not retried");
+    }
+}
+
 int main() {
     try {
         controlTest();
@@ -120,6 +157,7 @@ int main() {
         narrowNodeTest();
         descriptorResumeTest(false);
         descriptorResumeTest(true);
+        descriptorTimeoutTest();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

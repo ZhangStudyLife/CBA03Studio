@@ -37,7 +37,7 @@ quint16 descriptorCrc(QByteArrayView b) {
 }
 void Protocol::describe() {
     QByteArray json;
-    int total = 0, misses = 0;
+    int total = 0;
     quint16 crc = 0;
     auto request = [&] {
         QByteArray b(4, 0);
@@ -60,20 +60,28 @@ void Protocol::describe() {
         require(!total || (n == total && c == crc), "端点表长度或版本发生变化");
         total = n;
         crc = c;
+        json.reserve(total);
     };
-    request();
-    while (json.size() < total) {
-        auto b = receive(0x25, -1, 2500).data;
-        require(b.size() > 2, "描述符分片过短");
-        int offset = qFromLittleEndian<quint16>(b.data());
-        if (offset < json.size())
-            continue;
-        if (offset > json.size()) {
-            require(++misses <= 4, "描述符传输丢帧，请重新连接");
+    // Missing headers and final chunks cannot be detected by an offset gap.
+    constexpr int maxRetries = 4;
+    for (int retry = 0; !total || json.size() < total; ++retry) {
+        require(retry <= maxRetries, "描述符传输丢帧，请重新连接");
+        try {
             request();
-            continue;
+            while (json.size() < total) {
+                const auto b = receive(0x25, -1, 2500).data;
+                require(b.size() > 2, "描述符分片过短");
+                int offset = qFromLittleEndian<quint16>(b.constData());
+                if (offset < json.size())
+                    continue;
+                if (offset > json.size())
+                    break;
+                json.append(b.constData() + 2, std::min(b.size() - 2, total - json.size()));
+            }
+        } catch (const CanTimeout &) {
+            if (retry == maxRetries)
+                throw;
         }
-        json += b.mid(2, total - json.size());
     }
     require(descriptorCrc(json) == crc, "端点表 CRC 校验失败");
     auto list = QJsonDocument::fromJson(json).array();
