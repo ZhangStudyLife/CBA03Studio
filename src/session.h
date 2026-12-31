@@ -2,6 +2,10 @@
 #include "buffered_channel.h"
 #include <array>
 
+struct DeviceChanged : std::runtime_error {
+    DeviceChanged() : std::runtime_error("设备版本或序列号已变化，请重新连接并核对目标设备") {}
+};
+
 class Session {
   public:
     using Clock = std::chrono::steady_clock;

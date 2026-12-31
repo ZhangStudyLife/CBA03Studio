@@ -465,7 +465,12 @@ void Session::runCommand(QJsonObject c) {
                     "硬件版本与 CBA03 4.2.89 不符，已取消升级");
             sample();
             require(axis == 1 && latest["fault"].toInt() == 0, "升级前请停止电机");
-            require(proto.query(0x46).data.startsWith(deviceInfo), "设备版本或序列号已变化，请重新连接并核对目标设备");
+            if (!proto.query(0x46).data.startsWith(deviceInfo)) {
+                // The cached descriptor and ownership belonged to the previous device.
+                ownsMotor = false;
+                proto.endpoints.clear();
+                throw DeviceChanged{};
+            }
             require(!ended && !interruptWait && heartbeatFresh(Clock::now()) && axis == 1 && faultSummary == 0,
                     "设备状态已改变，未进入 Bootloader");
             proto.action("action.enter_bootloader_mode");

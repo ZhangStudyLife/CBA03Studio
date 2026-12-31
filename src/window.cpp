@@ -703,6 +703,8 @@ void Window::handle(const QJsonObject &o) {
         log(o["text"].toString());
     } else if (e == "error" || e == "fatal") {
         fatalReported = e == "fatal";
+        if (fatalReported)
+            ready = false;
         busy = false;
         stream = false;
         flashing = false;

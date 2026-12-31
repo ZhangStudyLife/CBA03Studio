@@ -117,9 +117,9 @@ void changedDeviceTest(const QByteArray &image, bool fd) {
     };
     try {
         session.runCommand({{"op", "upgrade"}, {"path", file.fileName()}});
-    } catch (const std::runtime_error &error) {
-        require(!session.boot && queries == 1 && QString::fromUtf8(error.what()).contains("序列号已变化"),
-                QString("unexpected preflight failure: ") + QString::fromUtf8(error.what()));
+    } catch (const DeviceChanged &) {
+        require(!session.boot && queries == 1 && !session.ownsMotor && session.proto.endpoints.isEmpty(),
+                "stale device identity or endpoint addresses after replacement");
         return;
     }
     throw std::runtime_error("accepted replacement device");

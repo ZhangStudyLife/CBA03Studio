@@ -103,6 +103,8 @@ int main(int argc, char **argv) {
         return 2;
     const bool autoLegacy = args[4] == "auto-legacy";
     const bool automatic = autoLegacy || args[4] == "auto-app";
+    if (!automatic && args[4] != "app" && args[4] != "legacy" && args[4] != "boot" && args[4] != "scan")
+        return 2;
     if (args.size() != 5 && !(automatic && args.size() == 6))
         return 2;
     int node = args[1].toInt(), arb = args[2].toInt(), data = args[3].toInt();
@@ -219,6 +221,8 @@ int main(int argc, char **argv) {
                             driveAt = Clock::now() + drivePeriod;
                         output("done", {{"op", c["op"]}});
                     }
+                } catch (const DeviceChanged &) {
+                    throw;
                 } catch (const std::exception &e) {
                     if (interruptWait || ended)
                         continue;
