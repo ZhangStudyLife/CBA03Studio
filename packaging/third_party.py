@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+import icu_data
 
 MSYS_SOURCES = "https://repo.msys2.org/mingw/sources/"
 SYSTEM_TOOLS = Path(os.environ["SystemRoot"]) / "System32"
@@ -117,9 +118,18 @@ def main():
                 owners.setdefault(Path(file).name.lower(), []).append((name, root / file))
 
     shipped = {}
+    optimized_icu = []
     for relative, path in sorted(runtime.items()):
-        matches = {name for name, original in owners.get(path.name.lower(), [])
-                   if original.is_file() and filecmp.cmp(path, original, shallow=False)}
+        matches = set()
+        for name, original in owners.get(path.name.lower(), []):
+            if not original.is_file():
+                continue
+            if filecmp.cmp(path, original, shallow=False):
+                matches.add(name)
+            elif (packages[name][0]["%BASE%"] == ["mingw-w64-icu"] and path.name.startswith("libicudt")
+                  and icu_data.READ_ONLY.get(icu_data.digest(original)) == icu_data.digest(path)):
+                matches.add(name)
+                optimized_icu.append(relative)
         if len(matches) != 1:
             raise RuntimeError(f"Cannot establish exact MSYS2 package ownership of {relative}")
         shipped.setdefault(matches.pop(), []).append(relative)
@@ -142,6 +152,10 @@ def main():
     shutil.copyfile(repo / "LICENSE", dist / "LICENSE")
     shutil.copyfile(repo / "packaging/RUNTIME-LICENSES.md", licenses / "RUNTIME-LICENSES.md")
     notes = ["# Third-party components", "", "See licenses/RUNTIME-LICENSES.md for source and relinking instructions.", ""]
+    for library in optimized_icu:
+        notes.extend([f"{library} uses a read-only ICU data section. See licenses/icu_data.py for the exact build step.", ""])
+    if optimized_icu:
+        shutil.copyfile(repo / "packaging/icu_data.py", licenses / "icu_data.py")
     archives = set()
     package_lock = []
     for name, binaries in sorted(shipped.items()):
@@ -217,6 +231,8 @@ def main():
             bundle.write(licenses / "RUNTIME-LICENSES.md", "RUNTIME-LICENSES.md")
             bundle.write(licenses / "MSYS2-packages.txt", "MSYS2-packages.txt")
             bundle.write(dist / "runtime/pillow-imagemath-source.zip", "pillow-imagemath-source.zip")
+            if optimized_icu:
+                bundle.write(licenses / "icu_data.py", "icu_data.py")
 
 
 if __name__ == "__main__":

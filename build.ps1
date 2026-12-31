@@ -67,6 +67,12 @@ if ($env:CBA03_BUILD_PYTHON) {
     py -3.12 -B "$PSScriptRoot/packaging/automation_runtime.py" "$dist"
 }
 Check-Result
+foreach ($name in $seen) {
+    if ($name -match '^libicudt[0-9]+\.dll$') {
+        & "$dist/runtime/python.exe" -B -s -X utf8 "$PSScriptRoot/packaging/icu_data.py" $QtBin $dist $name
+        Check-Result
+    }
+}
 & "$dist/runtime/python.exe" -B -s -X utf8 "$PSScriptRoot/tests/automation_test.py" "$dist" "$build/tests/CBA03Link.exe"
 Check-Result
 Write-Output "$dist/CBA03Studio.exe"

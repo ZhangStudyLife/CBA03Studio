@@ -1,5 +1,6 @@
 """Run against an installed distribution. Only the simulated worker receives CAN commands."""
 from contextlib import redirect_stderr, redirect_stdout
+import ctypes
 from io import StringIO
 import json
 import os
@@ -90,6 +91,21 @@ class AutomationTest(unittest.TestCase):
             image = Image.new(mode, (17, 9), 4)
             result = ImageMath.lambda_eval(lambda args: (args["a"] + 3) * 2, a=image)
             self.assertEqual(result.getpixel((4, 2)), 14)
+
+    def test_deployed_icu_data(self):
+        # Read through ICU's own loader, not just the on-disk PE header.
+        for data in DIST.glob("libicudt*.dll"):
+            major = data.stem.removeprefix("libicudt")
+            with os.add_dll_directory(str(DIST)):
+                library = ctypes.CDLL(str(DIST / f"libicuuc{major}.dll"))
+                version = (ctypes.c_uint8 * 4)()
+                status = ctypes.c_int32()
+                read = getattr(library, f"u_getDataVersion_{major}")
+                read.argtypes = (ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_int32))
+                read.restype = None
+                read(version, ctypes.byref(status))
+                self.assertLessEqual(status.value, 0)
+                self.assertEqual(version[0], int(major))
 
     def test_native_cli_without_python(self):
         # No runtime directory and no physical adapter in this isolated deployment.
