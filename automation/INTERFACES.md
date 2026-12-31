@@ -45,6 +45,8 @@ report = bench(node_id=2, fd=True)  # 检查设备
 
 成功示例为 `{"id":1,"result":12}`。通过 `tree` 查看当前固件实际提供的端点及权限，再调用 `get`、`set` 或 `call`。API 的 `restore` 默认仅预览差异，`params.apply=true` 才写入 RAM。单次 CLI 命令的非零退出码表示失败，诊断写往标准错误。
 
+`api` 每行最多 262,144 个字符，拒绝非有限数值。接收队列满时会丢弃未读帧并报告溢出，后续请求仍可使用原连接。写入或执行动作时如遇通信错误，请先核对当前状态，避免重复执行。
+
 外部 Python 可以只用标准库调用已安装的 EXE。以下示例读取接口表，设备无需上电。
 
 ```python
@@ -72,6 +74,8 @@ $info = .\CBA03Studio.exe firmware | ConvertFrom-Json
 ### 原生会话
 
 `session --can-id 2 --mode auto-app` 启动图形工作台使用的 JSONL 通信进程，也支持 auto-legacy、boot 和 scan。连接成功后先等 ready、legacyready 或 bootready 事件。标准输入每行发送一条 op，输出可交错出现 sample、frame、progress 等异步事件。串行发送操作并等待 done、error 或 fatal。quit 或关闭输入结束会话。
+
+原生通信每行最多 256 KiB，最多排队 64 条命令。格式损坏、超长或积压超限时，通信进程将停止已接管的控制并结束会话。急停优先于排队命令。
 
 - 参数示例为 `{"op":"read","name":"config.gr"}`，读回值在 value 事件中。watch 接受 names 数组，trace 接受 enabled 布尔值。
 - start 与 update 接受 mode 和 values。模式 0 为 MIT（p/v/kp/kd/tau），1 为 CSP（p/rpm/i），2 为 CSV（v/i），3 为力矩（tau），4 为电流（amps）。沿用工作台单位，CSP 位置为度，CSV 速度为 rpm，MIT 位置为 rad。持续控制时须定期发送 pulse，界面通常每 60 ms 一次，超过 300 ms 中止。stop 停当前节点，estop 发送总线急停。

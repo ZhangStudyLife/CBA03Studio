@@ -12,9 +12,10 @@ import unittest
 from unittest.mock import patch
 
 import cba03studio
+import can
 from cba03studio import transport
 from cba03studio.__main__ import main
-from cba03studio.api import serve
+from cba03studio.api import MAX_REQUEST_CHARS, serve
 
 DIST = Path(sys.argv.pop(1)).resolve()
 SIMULATOR = Path(sys.argv.pop(1)).resolve()
@@ -127,6 +128,35 @@ class AutomationTest(unittest.TestCase):
         self.assertEqual([r["result"] for r in results[1:4]], [8, 9, 8])
         self.assertIn("error", results[4])
         self.assertEqual(results[5], {"id": 5, "result": 2})
+
+    def test_bad_requests_do_not_reach_can_or_break_the_next_line(self):
+        bad = '{"id":1,"method":"get","params":{"name":"' + 'x' * (MAX_REQUEST_CHARS * 3) + '"}}'
+        lines = [bad, '{"id":NaN,"method":"tree"}', '{"id":1e400,"method":"info"}',
+                 '{"id":7,"method":"unknown"}']
+        sink = StringIO()
+        with patch.object(cba03studio.Network, "node") as open_node:
+            serve(StringIO("\n".join(lines)), sink)
+            open_node.assert_not_called()
+        results = list(map(json.loads, sink.getvalue().splitlines()))
+        self.assertEqual(len(results), len(lines))
+        self.assertTrue(all("error" in item for item in results))
+        self.assertEqual(results[-1]["id"], 7)
+
+    def test_receive_overflow_does_not_kill_the_transport(self):
+        frame = can.Message(arbitration_id=(5 << 26) | (0x46 << 18) | (1 << 10) | (254 << 2),
+                            is_extended_id=True, data=bytes(8))
+        with patch.object(transport, "RX_QUEUE_LIMIT", 1), transport.StudioBus() as bus:
+            bus.send(frame, timeout=1)
+            bus.send(frame, timeout=1)
+            with bus._rx_ready:
+                self.assertTrue(bus._rx_ready.wait_for(lambda: bus._overrun, 2))
+            with self.assertRaisesRegex(can.CanOperationError, "overflow"):
+                bus.recv(1)
+            self.assertIsNone(bus.recv(0))
+            bus.send(frame, timeout=1)
+            self.assertEqual((bus.recv(1).arbitration_id >> 18) & 255, 0x46)
+        with self.assertRaises(can.CanOperationError):
+            bus.send(frame, timeout=1)
 
     def test_rmc_commands_over_fd(self):
         output = StringIO()
