@@ -11,6 +11,12 @@ int main() {
         require(frame && frame->fd && frame->ext && frame->id == 0x12345 && frame->data.size() == 12 &&
                     quint8(frame->data.back()) == 0x93,
                 "FD RX mapping");
+        wire.head.canfd = 0;
+        for (int dlc = 0; dlc < 16; ++dlc) {
+            wire.head.dlc = dlc;
+            frame = damiaoRx(wire);
+            require(frame && !frame->fd && frame->data.size() == std::min(dlc, 8), "Classic DLC is not an FD length");
+        }
         wire.head.dir = 1;
         require(!damiaoRx(wire), "accepted TX echo");
         wire.head.dir = 0;

@@ -17,6 +17,7 @@ int runCanStream(int nominal, int data) {
         require(nominal > 0 && data >= 0, "Invalid CAN bitrate");
         bus->open(nominal, data, false, 0);
         emitLine({{"event", "ready"}});
+        std::atomic_bool receiveFailed = false;
         std::jthread reader([&](std::stop_token stop) {
             try {
                 while (!stop.stop_requested()) {
@@ -32,11 +33,14 @@ int runCanStream(int nominal, int data) {
                     }
                 }
             } catch (const std::exception &e) {
+                receiveFailed = true;
                 emitLine({{"event", "error"}, {"text", QString::fromUtf8(e.what())}});
             }
         });
         for (;;) {
             const auto obj = readLinkMessage(std::cin);
+            if (receiveFailed)
+                return 2;
             if (obj.isEmpty())
                 break;
             auto hex = obj["hex"].toString().toLatin1();
