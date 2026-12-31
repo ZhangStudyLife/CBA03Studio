@@ -183,7 +183,7 @@ void Window::refresh() {
     const bool positionMode = modeBox->currentIndex() <= 1;
     const bool hasPosition = current.value("pos").isDouble();
     const bool validFeedback = fresh && (!positionMode || hasPosition);
-    record->setEnabled(ready && !recovery && !flashing);
+    record->setEnabled(ready && !recovery && !flashing && !closing && !recordDialog);
     usePosition->setEnabled(ready && fresh && hasPosition && positionMode);
     legacySend->setEnabled(ready && legacy && !busy);
     group->setEnabled(!stream && protocolBox->currentIndex() == 0 && modeBox->currentIndex() < 4 && node->value() < 8);
@@ -217,19 +217,27 @@ void Window::refresh() {
     for (auto i = endpointActions.cbegin(); i != endpointActions.cend(); ++i)
         i.value()->setEnabled(idle && endpointModel->rowFor(i.key()) >= 0);
 }
+QStringList Window::plotEndpoints() const {
+    QStringList names;
+    for (auto box : signalBox) {
+        const auto key = box->currentData().toString();
+        if (key.startsWith("telemetry.") && !names.contains(key))
+            names << key;
+    }
+    return names;
+}
 void Window::updateWatches() {
-    if (!ready || recovery || legacy)
+    if (!ready || recovery || legacy || closing)
         return;
-    QStringList names = csvEndpoints;
-    for (auto box : signalBox)
-        if (box->currentData().toString().startsWith("telemetry."))
-            names << box->currentData().toString();
+    auto names = csvEndpoints + plotEndpoints();
     names.removeDuplicates();
     send({{"op", "watch"}, {"names", QJsonArray::fromStringList(names)}}, false);
 }
 void Window::clearLive() {
+    if (recordDialog)
+        recordDialog->reject();
     flushTrace();
-    csvEndpoints.clear();
+    stopRecording();
     {
         QSignalBlocker quietFirst(signalBox[0]), quietSecond(signalBox[1]);
         constexpr int builtins = std::size(signalsList);
@@ -239,10 +247,6 @@ void Window::clearLive() {
         auto model = signalBox[0]->model();
         if (model->rowCount() > builtins)
             model->removeRows(builtins, model->rowCount() - builtins);
-    }
-    if (recording.isOpen()) {
-        recording.close();
-        record->setText("记录 CSV");
     }
     current = {};
     positionInitialized = false;
@@ -335,7 +339,7 @@ void Window::action(QString name) {
         send({{"op", "action"}, {"name", name}});
 }
 bool Window::canFlash() const {
-    if (!ready || busy || closing || flashing || legacy || stream || recording.isOpen())
+    if (!ready || busy || closing || flashing || legacy || stream || recordDialog || recording.isOpen())
         return false;
     return recovery ||
            (hardwareVersion == Cba03::hardware && lastSample >= 0 && timer.elapsed() - lastSample < feedbackTimeoutMs &&
@@ -379,39 +383,103 @@ void Window::chooseFirmware() {
 }
 void Window::recordToggle() {
     if (recording.isOpen()) {
-        recording.close();
-        record->setText("记录 CSV");
-        csvEndpoints.clear();
-        updateWatches();
-        refresh();
+        stopRecording();
         return;
     }
-    if (!ready || recovery) {
+    if (!ready || recovery || flashing || closing) {
         log("请先连接电机");
         return;
     }
-    auto path = QFileDialog::getSaveFileName(this, "保存采样", "CBA03.csv", "CSV (*.csv)");
-    if (!path.isEmpty())
-        startRecording(path);
+    if (recordDialog)
+        return;
+    // The Windows native modal loop can starve the control timer. Keep the workspace and stop keys available.
+    auto dialog = new QFileDialog(this);
+    dialog->setOptions(QFileDialog::DontUseNativeDialog | QFileDialog::DontUseCustomDirectoryIcons);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("保存采样");
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setLabelText(QFileDialog::LookIn, "位置");
+    dialog->setLabelText(QFileDialog::FileName, "文件名");
+    dialog->setLabelText(QFileDialog::FileType, "文件类型");
+    dialog->setLabelText(QFileDialog::Accept, "保存");
+    dialog->setLabelText(QFileDialog::Reject, "取消");
+    dialog->setNameFilter("CSV (*.csv)");
+    dialog->setDefaultSuffix("csv");
+    dialog->selectFile("CBA03.csv");
+    for (auto action : {stop, estop}) {
+        auto shortcut = new QShortcut(action->shortcut(), dialog);
+        connect(shortcut, &QShortcut::activated, action, &QPushButton::click);
+    }
+    connect(dialog, &QFileDialog::fileSelected, this, &Window::startRecording);
+    connect(dialog, &QDialog::finished, this, [this] {
+        recordDialog.clear();
+        refresh();
+    });
+    recordDialog = dialog;
+    refresh();
+    dialog->show();
 }
 void Window::startRecording(const QString &path) {
+    // A session can end before a save path is selected.
+    if (!ready || recovery || closing || flashing || recording.isOpen()) {
+        log("设备状态已变化，未开始记录");
+        return;
+    }
     recording.setFileName(path);
     if (!recording.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         log(recording.errorString());
         return;
     }
-    csvEndpoints.clear();
-    for (auto box : signalBox)
-        if (box->currentData().toString().startsWith("telemetry."))
-            csvEndpoints << box->currentData().toString();
-    csvEndpoints.removeDuplicates();
-    recording.write("time_iso,pos_rad,vel_rad_s,iq_A,id_A,vbus_V,ibus_est_A,motor_C,fet_C,power_est_W,"
-                    "mechanical_est_W,torque_est_Nm,axis,fault");
-    for (const auto &name : csvEndpoints)
-        recording.write("," + name.toUtf8());
-    recording.write("\n");
+    csvEndpoints = plotEndpoints();
+    QByteArray header = "time_iso,pos_rad,vel_rad_s,iq_A,id_A,vbus_V,ibus_est_A,motor_C,fet_C,power_est_W,"
+                        "mechanical_est_W,torque_est_Nm,axis,fault";
+    for (const auto &name : csvEndpoints) {
+        header += ',';
+        auto key = name.toUtf8();
+        if (key.contains(',') || key.contains('"') || key.contains('\r') || key.contains('\n'))
+            key = '"' + key.replace("\"", "\"\"") + '"';
+        header += key;
+    }
+    header += '\n';
+    if (recording.write(header) != header.size() || !recording.flush()) {
+        stopRecording(recording.errorString());
+        return;
+    }
     record->setText("结束记录");
     refresh();
+}
+void Window::recordSample(const QJsonObject &sample) {
+    QByteArray line = QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toLatin1();
+    line.reserve(256);
+    auto append = [&line](const QJsonValue &value) {
+        line += ',';
+        if (value.isDouble())
+            line += QByteArray::number(value.toDouble(), 'g', 10);
+    };
+    for (const auto &signal : signalsList)
+        append(sample.value(QLatin1StringView(signal.key)));
+    append(sample["axis"]);
+    append(sample["fault"]);
+    for (const auto &name : csvEndpoints)
+        append(sample[name]);
+    line += '\n';
+    if (recording.write(line) != line.size())
+        stopRecording(recording.errorString());
+}
+void Window::stopRecording(QString error) {
+    if (!recording.isOpen())
+        return;
+    if (error.isEmpty() && !recording.flush())
+        error = recording.errorString();
+    recording.close();
+    record->setText("记录 CSV");
+    csvEndpoints.clear();
+    if (!error.isEmpty())
+        log("CSV 写入失败：" + error);
+    if (ready && !closing) {
+        updateWatches();
+        refresh();
+    }
 }
 void Window::showEndpoints(const QJsonArray &list) {
     QList<EndpointModel::Row> rows;
@@ -499,18 +567,8 @@ void Window::handle(const QJsonObject &o) {
         for (int i = 0; i < 2; i++)
             if (auto value = o[signalBox[i]->currentData().toString()]; value.isDouble())
                 plots[i]->add(sampleSeconds, value.toDouble());
-        if (recording.isOpen()) {
-            QStringList vals = {QDateTime::currentDateTime().toString(Qt::ISODateWithMs)};
-            for (auto s : signalsList)
-                vals << (o[s.key].isDouble() ? QString::number(o[s.key].toDouble(), 'g', 10) : QString());
-            vals << QString::number(o["axis"].toInt()) << QString::number(o["fault"].toInt());
-            for (const auto &key : csvEndpoints)
-                vals << (o[key].isDouble() ? QString::number(o[key].toDouble(), 'g', 10) : QString());
-            if (recording.write((vals.join(',') + "\n").toUtf8()) < 0) {
-                log(recording.errorString());
-                recordToggle();
-            }
-        }
+        if (recording.isOpen())
+            recordSample(o);
         if (!stateChanged && !positionValidityChanged)
             return;
     } else if (e == "value") {

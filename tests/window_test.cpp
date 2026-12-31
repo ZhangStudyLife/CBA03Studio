@@ -100,6 +100,14 @@ class WindowTest {
                 require(image.save(filename), "cannot save workspace preview");
             }
         }
+        QTemporaryDir files;
+        QFile samples(files.filePath("samples.csv"));
+        require(files.isValid() && samples.open(QIODevice::WriteOnly) && samples.write("previous") == 8,
+                "cannot prepare prior recording");
+        samples.close();
+        w.startRecording(samples.fileName());
+        require(!w.recording.isOpen() && samples.size() == 8, "disconnected session truncated a prior recording");
+
         w.handle({{"event", "ready"},
                   {"gear", 9},
                   {"endpoints",
@@ -138,6 +146,25 @@ class WindowTest {
         require(w.flashBtn->isEnabled(), "upgrade unavailable for idle CBA03");
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 2}, {"pos", 2.25}});
         require(!w.flashBtn->isEnabled(), "upgrade offered on faulted motor");
+        const QString csvKey = "telemetry.A,\"B\"";
+        w.signalBox[0]->addItem(csvKey, csvKey);
+        for (auto box : w.signalBox)
+            box->setCurrentIndex(box->findData(csvKey));
+        w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
+        w.startRecording(samples.fileName());
+        require(!w.flashBtn->isEnabled(), "upgrade available during CSV capture");
+        require(w.recording.isOpen(), "failed to start CSV");
+        w.handle({{"event", "sample"}, {"axis", 1}, {"pos", 2.25}, {csvKey, 3.5}});
+        w.recordToggle();
+        require(samples.open(QIODevice::ReadOnly) && samples.readLine().endsWith(",\"telemetry.A,\"\"B\"\"\"\n"),
+                "CSV endpoint header quoting");
+        const auto columns = samples.readLine().trimmed().split(',');
+        require(columns.size() == 15 && columns[1] == "2.25" && columns[12] == "1" && columns[13].isEmpty() &&
+                    columns[14] == "3.5",
+                "incomplete feedback or duplicate chart selection changed the CSV schema");
+        samples.close();
+        w.signalBox[0]->setCurrentIndex(0);
+        w.signalBox[1]->setCurrentIndex(2);
         w.handle({{"event", "sample"}, {"axis", 1}, {"fault", 0}, {"pos", 2.25}});
         require(w.start->isEnabled() && w.usePosition->isEnabled() && w.cards["pos"]->text() == "2.250",
                 "fresh sample");
@@ -174,10 +201,19 @@ class WindowTest {
         require(signal >= 0 && w.signalBox[0]->findData("telemetry.iq") == signal &&
                     w.signalBox[0]->currentData() == "pos",
                 "chart selectors did not keep independent selections");
+        w.recordToggle();
+        require(w.recordDialog && !w.recordDialog->isModal() &&
+                    w.recordDialog->testOption(QFileDialog::DontUseNativeDialog) && !w.record->isEnabled(),
+                "save dialog can block control or open twice");
+        QList<QKeySequence> shortcuts;
+        for (auto key : w.recordDialog->findChildren<QShortcut *>())
+            shortcuts.append(key->key());
+        require(shortcuts.contains(w.stop->shortcut()) && shortcuts.contains(w.estop->shortcut()),
+                "stop shortcuts absent from the save dialog");
         w.clearLive();
-        require(w.table->model()->rowCount() == 0 && w.limitsText->text().isEmpty() && w.mitRange->isHidden() &&
-                    w.signalBox[0]->findData("telemetry.iq") < 0 && w.signalBox[1]->findData("telemetry.iq") < 0 &&
-                    w.signalBox[1]->currentData() == "iq",
+        require(!w.recordDialog && w.table->model()->rowCount() == 0 && w.limitsText->text().isEmpty() &&
+                    w.mitRange->isHidden() && w.signalBox[0]->findData("telemetry.iq") < 0 &&
+                    w.signalBox[1]->findData("telemetry.iq") < 0 && w.signalBox[1]->currentData() == "iq",
                 "stale device details");
         w.recovery = w.busy = true;
         w.worker.start(QCoreApplication::applicationDirPath() + "/missing-worker.exe", QStringList{});

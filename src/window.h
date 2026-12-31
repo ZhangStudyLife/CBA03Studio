@@ -74,8 +74,10 @@ class Window : public QMainWindow {
     QString hardwareVersion, firmwareVersion;
     FirmwarePanel *firmwarePanel;
     QStringList csvEndpoints;
+    QStringList plotEndpoints() const;
     void updateWatches();
     QFile recording;
+    QPointer<QFileDialog> recordDialog;
     QPushButton *record;
     void connectDevice(bool boot = false, bool scanOnly = false);
     void disconnectDevice();
@@ -91,6 +93,8 @@ class Window : public QMainWindow {
     void showEndpoints(const QJsonArray &);
     void recordToggle();
     void startRecording(const QString &path);
+    void recordSample(const QJsonObject &sample);
+    void stopRecording(QString error = {});
     bool confirm(QString message);
     QWidget *monitorPage();
     QWidget *parameterPage();
