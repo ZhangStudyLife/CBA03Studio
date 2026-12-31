@@ -38,6 +38,9 @@ class AutomationTest(unittest.TestCase):
                         <= contract["commands"].keys())
         self.assertIn("--build", self.exe("firmware", "--help").stdout)
         self.assertNotEqual(self.exe("firmware", "--build", "main", check=False).returncode, 0)
+        self.assertNotIn("flash", contract["commands"])
+        self.assertIn("--protocol", self.exe("get", "--help").stdout)
+        self.assertIn("--enable", self.exe("motion", "--help").stdout)
         self.assertIn("--profile", self.exe("bench", "--help").stdout)
         self.assertIn("schema", self.exe("--help").stdout)
         self.assertNotEqual(self.exe("unknown-command", check=False).returncode, 0)
@@ -45,6 +48,15 @@ class AutomationTest(unittest.TestCase):
                                  capture_output=True, encoding="utf8", check=True, timeout=10)
         self.assertEqual(json.loads(invalid.stdout)["id"], 5)
         self.assertIn("error", json.loads(invalid.stdout))
+
+    def test_native_session_options(self):
+        for args, node in ((["session"], 1), (["--can-id", "2", "session"], 2),
+                           (["session", "--can-id", "3"], 3)):
+            with patch("cba03studio.__main__.subprocess.call", return_value=0) as run:
+                self.assertEqual(main(args), 0)
+                self.assertEqual(run.call_args.args[0][1:], [str(node), "1000000", "0", "auto-app"])
+        for args in (["--protocol", "legacy", "bench"], ["--fd", "session"], ["--channel", "1", "session"]):
+            self.assertNotEqual(self.exe(*args, check=False).returncode, 0)
 
     def test_standalone_python(self):
         with tempfile.TemporaryDirectory() as folder:

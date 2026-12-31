@@ -261,7 +261,10 @@ void Window::action(QString name) {
         log("当前固件没有此动作：" + name);
         return;
     }
-    if (confirm("在实际电机上执行 " + name + "？校准、测量与闭环动作可能驱动输出轴。"))
+    const bool reset = name == "action.erase_config" || name == "action.reset_config";
+    const auto warning = reset ? QString("这会清除已有配置和标定数据，并重启设备。请先备份，操作后需要重新标定。")
+                               : QString("校准、测量与闭环动作可能驱动输出轴。");
+    if (confirm("在实际电机上执行 " + name + "？" + warning))
         send({{"op", "action"}, {"name", name}});
 }
 bool Window::canFlash() const {
